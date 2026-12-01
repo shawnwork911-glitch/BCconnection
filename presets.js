@@ -42,8 +42,10 @@ window.PORTAL_PRESETS = {
     so: ["LOCAL", "EXPORT", "SALES-SR", "SALES-ZR"]
   },
 
-  // Global dimensions 1 and 2 are set on the ORDER HEADER (the lines inherit them).
-  // BC rejects them when set line by line through the API.
+  // Global dimensions 1 and 2 are set on the ORDER HEADER (the lines inherit them), then each line is
+  // checked and corrected. Needs Saxon Portal API v1.8 (shortcutDimension1Code / 2 on the header and line
+  // ext pages); the standard dimensionSetLines API rejects them / does not fill the Cost center and
+  // Business line columns.
   headerDimensions:     { shortcutDimension1Code: "Z_NA", shortcutDimension2Code: "Z_NA" },
   headerDimensionNames: { shortcutDimension1Code: "Cost center", shortcutDimension2Code: "Business line" },
 

@@ -315,6 +315,15 @@ function lineExtAvailable(kind) {
   return extState[k];
 }
 
+/* Cost center / Business line (BC global dimensions) can only be written reliably through the Saxon Portal API v1.8
+   (shortcutDimension1Code / shortcutDimension2Code on the header and line ext pages). Probe once per company and page. */
+function dimExtAvailable(kind) {
+  if (!CONFIG.lineExtApi.publisher || !CONFIG.lineExtApi.entities[kind]) return Promise.resolve(false);
+  const k = companyId + "|" + kind + "|dims";
+  if (!(k in extState)) extState[k] = bcFetch(extBase(kind) + "?$top=1&$select=shortcutDimension1Code,shortcutDimension2Code").then(() => true, () => false);
+  return extState[k];
+}
+
 /* ---------- tiny DOM helper ---------- */
 function h(tag, attrs = {}, ...kids) {
   const el = document.createElement(tag);
@@ -2417,6 +2426,33 @@ function buildOrder(key) {
     }
     return { plan, problems };
   }
+  /* Make sure the global dimensions (Cost center / Business line) are really on a header or line: read it back, write what
+     differs, read again. Returns null when everything is right, otherwise a short message. Needs Saxon Portal API v1.8. */
+  async function ensureGlobalDims(kind, id, want, names) {
+    const url = `${extBase(kind)}(${id})`, keys = Object.keys(want), sel = "?$select=" + keys.join(",");
+    const label = k => (names && names[k]) || k;
+    try {
+      let cur = await bcFetch(url + sel);
+      const diff = {};
+      keys.forEach(k => { if ((cur[k] || "") !== want[k]) diff[k] = want[k]; });
+      if (!Object.keys(diff).length) return null;
+      await bcFetch(url, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(diff) });
+      cur = await bcFetch(url + sel);
+      const bad = keys.filter(k => (cur[k] || "") !== want[k]);
+      return bad.length ? `${bad.map(label).join(" / ")} is still not ${bad.map(k => want[k]).join(" / ")} after setting it – set it in BC` : null;
+    } catch (e) { return e.message; }
+  }
+  async function applyHeaderDims(order, ctx) {
+    const hd = SETTINGS.headerDimensions || {};
+    if (!Object.keys(hd).length) return;
+    const names = SETTINGS.headerDimensionNames || {};
+    let err = "v1.8 not installed";
+    if (await dimExtAvailable(key + "Header")) { err = await ensureGlobalDims(key + "Header", order.id, hd, names); if (!err) return; }
+    // fallback (older API, or the v1.8 write failed): the standard header PATCH
+    try { await co(`/${def.endpoint}(${order.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(hd) }); }
+    catch (e) { ctx.warnings.push("Header dimensions (" + Object.values(names).join(" / ") + "): " + e.message); return; }
+    if (err !== "v1.8 not installed") ctx.warnings.push("Header dimensions needed a retry: " + err);
+  }
   async function setDims(order, line, dimPlan, ctx) {
     if (!dimPlan || !dimPlan.length) return;
     let existing;
@@ -2450,6 +2486,15 @@ function buildOrder(key) {
     if (body[def.priceKey] !== undefined && Math.abs(num(line[def.priceKey]) - body[def.priceKey]) > 1e-9) fix[def.priceKey] = body[def.priceKey];
     if (Object.keys(fix).length) { try { await patchLine(order, line, fix); } catch (e) { ctx.warnings.push(`${l.description || l.item}: ${e.message}`); } }
 
+    // Cost center / Business line: check the line really has them and fix it if not (Saxon Portal API v1.8)
+    const hdim = SETTINGS.headerDimensions || {};
+    if (Object.keys(hdim).length) {
+      if (ctx.lineDimExt === undefined) ctx.lineDimExt = await dimExtAvailable(key);
+      if (ctx.lineDimExt) {
+        const m = await ensureGlobalDims(key, line.id, hdim, SETTINGS.headerDimensionNames);
+        if (m) ctx.warnings.push(`${l.description || l.item}: ${m}`);
+      } else ctx.warnings.push("Cost center / Business line on the lines could not be checked – install Saxon Portal API v1.8");
+    }
     await setDims(order, line, ctx.dimPlan, ctx);
 
     if (l.vat) {
@@ -2483,13 +2528,9 @@ function buildOrder(key) {
         try { await bcFetch(`${extBase(key + "Header")}(${order.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify({ orderDate: od, documentDate: od }) }); }
         catch (e) { ctx.warnings.push("Order Date / Document Date not both set – check them in BC: " + e.message); }
       } else if (od && od !== today) ctx.warnings.push("Order Date / Document Date: only one of them was set to " + shortDate(od) + " (Saxon Portal API v1.5 not installed) – correct the other in BC");
-      // global dimensions (Cost center / Business line) go on the header; the lines inherit them
-      const hd = SETTINGS.headerDimensions || {};
-      if (Object.keys(hd).length) {
-        setStatus(`Creating ${order.number}: setting header dimensions...`);
-        try { await co(`/${def.endpoint}(${order.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(hd) }); }
-        catch (e) { ctx.warnings.push("Header dimensions: " + e.message); }
-      }
+      // global dimensions (Cost center / Business line) go on the header; the lines inherit them (and each line is checked in createLine)
+      setStatus(`Creating ${order.number}: setting header dimensions...`);
+      await applyHeaderDims(order, ctx);
       for (const l of lines) {
         setStatus(`Creating ${order.number}: line ${done + 1} of ${lines.length}...`);
         await createLine(order, l, ctx);
@@ -2554,11 +2595,7 @@ function buildOrder(key) {
         try { await bcFetch(`${extBase(key + "Header")}(${order.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify({ orderDate: header.orderDate, documentDate: header.orderDate }) }); }
         catch (e) { ctx.warnings.push("Order Date / Document Date not both set – check them in BC: " + e.message); }
       }
-      const hd = SETTINGS.headerDimensions || {};
-      if (Object.keys(hd).length) {
-        try { await co(`/${def.endpoint}(${order.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(hd) }); }
-        catch (e) { ctx.warnings.push("Header dimensions: " + e.message); }
-      }
+      await applyHeaderDims(order, ctx);
       for (const l of lines) {
         say(`${order.number}: line ${done + 1} of ${lines.length}...`);
         await createLine(order, l, ctx);
