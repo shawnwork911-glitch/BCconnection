@@ -145,6 +145,7 @@ const CONFIG = {
   lineExtApi: { publisher: "saxon", group: "portal", version: "v1.0",
                 entities: { po: "purchaseLineExts", so: "salesLineExts", customers: "customerExts",
                             vendors: "vendorExts", vendorBanks: "vendorBankAccounts",   // vendor pages: v1.4
+                            items: "itemExts",   // MyInvois Classification Code on items: needs a new itemExts page in the Saxon Portal API
                             poHeader: "purchaseOrderExts", soHeader: "salesOrderExts",   // Order Date + Document Date: v1.5
                             poAttach: "orderAttachments" } },   // files on purchase orders (Deal orders tab): v1.6
 
@@ -428,12 +429,17 @@ const MASTER = {
       { key: "displayName", label: "Description", required: true },
       { key: "type", label: "Type", options: ["Inventory", "Service", "Non-Inventory"] },
       { key: "baseUnitOfMeasureCode", label: "Unit of measure (e.g. RECS)" },
+      // picked automatically from the Part no. (e.g. T5250_MYSLR_V25 -> MYSLR); list = itemCategories in presets.js
+      { key: "itemCategoryCode", label: "Item Category Code", kind: "itemCategory" },
+      // MyInvois Classification Code (default from itemDefaults.classificationCode, written through the Saxon Portal API itemExts page)
+      { key: "classificationCode", label: "Classification Code (MyInvois)", defaultFrom: "itemDefaults", ext: true },
       { key: "unitPrice", label: "Unit price", type: "number" },
       { key: "unitCost", label: "Unit cost", type: "number" },
       { key: "generalProductPostingGroupCode", label: "Gen. Prod. Posting Group", defaultFrom: "itemDefaults", upper: true },
       { key: "inventoryPostingGroupCode", label: "Inventory Posting Group", defaultFrom: "itemDefaults", upper: true }
     ],
-    columns: [["number","Part no."],["displayName","Description"],["type","Type"],["baseUnitOfMeasureCode","UoM"],["generalProductPostingGroupCode","Gen. Prod."],["inventoryPostingGroupCode","Inv. Posting"],["inventory","Inventory"]]
+    extVersion: "with an itemExts page",
+    columns: [["number","Part no."],["displayName","Description"],["type","Type"],["baseUnitOfMeasureCode","UoM"],["itemCategoryCode","Category"],["generalProductPostingGroupCode","Gen. Prod."],["inventoryPostingGroupCode","Inv. Posting"],["inventory","Inventory"]]
   },
   vendors: {
     title: "Suppliers (Vendors)", singular: "supplier", endpoint: "vendors",
@@ -558,9 +564,26 @@ function buildMaster(key) {
     });
   }
 
+  let catSel = null, catTouched = false;   // Item Category Code dropdown (Part Number tab)
+  /* Item Category Code that matches a Part no.: T5250_MYSLR_V25 -> MYSLR */
+  const detectCategory = no => {
+    const cats = SETTINGS.itemCategories || [];
+    const s = String(no || "").toUpperCase();
+    const toks = s.split(/[^A-Z0-9]+/);
+    return cats.find(c => toks.includes(c.toUpperCase())) || cats.find(c => s.includes(c.toUpperCase())) || "";
+  };
+
   const fieldEls = def.fields.map(f => {
     const def0 = f.defaultFrom ? ((SETTINGS[f.defaultFrom] || {})[f.key] || "") : "";
     let input, wrap;
+    if (f.kind === "itemCategory") {
+      input = h("select", {}, h("option", { value: "" }, "(none)"),
+        (SETTINGS.itemCategories || []).map(c => h("option", { value: c }, c)));
+      input.addEventListener("change", () => { catTouched = true; });   // a value picked by hand is kept
+      catSel = input;
+      controls[f.key] = { get: () => input.value, reset() { catTouched = false; input.value = ""; } };
+      return h("label", {}, f.label, input);
+    }
     if (f.kind === "noSeries") {
       const series = ((SETTINGS.noSeries || {})[key]) || [];
       const manual = h("input", { placeholder: series.length ? "Type the ID" : "blank = BC default", style: series.length ? "display:none" : "", class: "upper" });
@@ -605,6 +628,15 @@ function buildMaster(key) {
     return h("label", {}, f.label, input);
   });
   applySeriesDefaults();
+  // Part Number tab: choose the Item Category Code as the user types the Part no.
+  if (key === "items" && catSel) {
+    const noInput = fieldEls[0].querySelector("input");
+    noInput.addEventListener("input", () => {
+      if (catTouched) return;
+      const c = detectCategory(noInput.value);
+      catSel.value = [...catSel.options].some(o => o.value === c) ? c : "";
+    });
+  }
   const btn = h("button", { type: "submit" }, "Preview");
   const form = h("form", { class: "grid" }, fieldEls, btn);
   const previewCard = h("div", { class: "card hidden preview" });
@@ -658,7 +690,7 @@ function buildMaster(key) {
       if (same.length) warnings.push(`A ${def.singular} with the same name already exists: ${same.map(r => r.number).join(", ")}`);
     } catch (e) { if (/already exists/.test(e.message)) throw e; }
     if (Object.keys(extBody).length && !(await lineExtAvailable(key)))
-      warnings.push(`The Saxon Portal API extension ${def.extVersion || "v1.3"} is not installed yet, so posting groups${key === "customers" ? " and MyInvois fields" : ""} will NOT be set – you would need to fill them in BC.`);
+      warnings.push(`The Saxon Portal API extension ${def.extVersion || "v1.3"} is not installed yet, so ${key === "items" ? "the Classification Code" : "posting groups" + (key === "customers" ? " and MyInvois fields" : "")} will NOT be set – you would need to fill ${key === "items" ? "it" : "them"} in BC.`);
     if (def.noteAuto) shown.unshift([def.fields[0].key === "displayName" ? "Customer ID" : "ID", "(given automatically by BC)"]);
     return { body, extBody, series, shown, warnings };
   }
@@ -701,7 +733,7 @@ function buildMaster(key) {
       const rec = await co(`/${def.endpoint}`, { method: "POST", body: JSON.stringify(body) });
       let extNote = "", kind = "ok";
       if (Object.keys(pending.extBody || {}).length) {
-        const what = key === "customers" ? "Posting groups and MyInvois fields" : "Posting groups";
+        const what = key === "items" ? "Classification code" : key === "customers" ? "Posting groups and MyInvois fields" : "Posting groups";
         setStatus(`Created ${rec.number}. Setting ${what.toLowerCase()}...`);
         try {
           await bcFetch(`${extBase(key)}(${rec.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(pending.extBody) });

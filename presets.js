@@ -109,7 +109,12 @@ window.PORTAL_PRESETS = {
   },
 
   // Defaults for new part numbers (Costs & Posting)
-  itemDefaults: { generalProductPostingGroupCode: "RECS", inventoryPostingGroupCode: "RECS" },
+  itemDefaults: { generalProductPostingGroupCode: "RECS", inventoryPostingGroupCode: "RECS",
+                  classificationCode: "022" },   // MyInvois Classification Code, starting value on the Part Number form
+
+  // Item Category Code dropdown (Part Number tab). The portal picks one automatically when the
+  // Part no. contains it, e.g. T5250_MYSLR_V25 -> MYSLR. The user can still change it.
+  itemCategories: ["MYBGS", "MYBIO", "MYCC", "MYLH", "MYSLR", "VNSLR"],
 
   // Payment Terms Code dropdown (supplier and customer)
   paymentTerms: [
