@@ -166,6 +166,7 @@ const CONFIG = {
   dealOrders: {
     // SharePoint list on the Operations site that remembers which deal became which BC order (setup checklist: see the tab)
     listName: "BC Deal Orders", listId: "",
+    exceptionsListName: "BC Deal Exceptions", exceptionsListId: "f57d572a-5bc5-4efc-a822-58379219b193",   // deals the automation could not turn into an order (open = Resolved Date empty)
     // folders (in the Operations site's document library) where Trade Confirmation stores each deal's files
     agreementFolders: ["Agreement Files", "Trade Confirmation Files", "Agreement Files Additions"],   // files are named "<Deal ID> - <file name>"
     uploadFolder: "Agreement Files Additions",   // files uploaded from the portal go here (a folder in the library below; created if missing)
@@ -2748,11 +2749,18 @@ const DOCOL = { ref: "Title", source: "Source", entity: "Entity", type: "Order T
   party: "Counterparty", files: "Files Attached", note: "Note", notified: "Finance Notified",
   finBy: "Finance Notified By", finNote: "Finance Note", handledBy: "Finance Handled By", handledDate: "Finance Handled Date",
   lastUpload: "Last Upload Date", pending: "Files Pending BC", postedBy: "Posted By", postedDate: "Posted Date",
-  links: "Files Links" };   // optional "Multiple lines of text" (plain text) column: one "file name | SharePoint link" line per file
+  links: "Files Links",   // optional "Multiple lines of text" (plain text) column: one "file name | SharePoint link" line per file
+  flag: "Deal flag", stage: "Pipeline stage" };   // optional columns. flag non-empty (CHANGED / CANCELLED) = posting blocked
 const DO_POST_COLS = ["Posted By", "Posted Date"];
 const DO_NEW_COLS = ["Finance Notified", "Finance Notified By", "Finance Note", "Finance Handled By", "Finance Handled Date", "Last Upload Date", "Files Pending BC"];
 const DO_REQUIRED = ["Source", "Entity", "Order Type", "BC Order No.", "BC Order Id", "BC Company", "Status", "Portal User", "Created Date"];
 const DO_STATUS = { created: "Created", interrupted: "Interrupted" };
+/* BC Deal Exceptions list: deals the automation (or a person) could not turn into an order. Open = Resolved Date empty. */
+const EXCOL = { ref: "Title", source: "Source", entity: "Entity", type: "Order Type", party: "Counterparty", code: "Exception Code",
+  reason: "Exception Reason", claimedBy: "Claimed By", claimedDate: "Claimed Date", resolved: "Resolved Date", detected: "Detected Date" };
+const EX_REQUIRED = ["Source", "Entity", "Order Type", "Exception Code", "Exception Reason", "Claimed By", "Claimed Date", "Resolved Date"];
+const exListRef = () => DO().exceptionsListId || { title: DO().exceptionsListName };
+const exList = () => spList(exListRef(), EX_REQUIRED);
 const doListRef = () => DO().listId || { title: DO().listName };
 const doList = () => spList(doListRef(), DO_REQUIRED);
 const numOf = v => Number(String(v || "").replace(/,/g, "")) || 0;
@@ -2959,7 +2967,7 @@ function buildDealOrders() {
   let pickFor = null;
   const picker = h("input", { type: "file", multiple: true, class: "hidden", accept: "." + DEAL_UPLOAD_EXT.join(",.") });
   picker.addEventListener("change", () => { const l = pickFor, fl = [...picker.files]; picker.value = ""; if (l && fl.length) uploadFor(l, fl); });
-  let groups = [], links = [], linksCtx = null, register = [], loadNotes = [], openKey = null, busy = false;
+  let groups = [], links = [], linksCtx = null, register = [], loadNotes = [], openKey = null, busy = false, exRows = [], exCtx = null;
   /* messages from this tab (creating, posting, uploading, syncing) are shown right below the create form,
      not in the status bar at the top of the page; this local setStatus shadows the global one inside this tab */
   const dealMsg = h("div", { class: "dealmsg hidden", role: "status" });
@@ -2974,6 +2982,37 @@ function buildDealOrders() {
   const linkOf = g => links.filter(l => linkKey(fv(l, DOCOL.ref), fv(l, DOCOL.source), fv(l, DOCOL.entity), fv(l, DOCOL.type)) === linkKey(g.ref, g.sourceLabel, g.entity, g.orderType))
     .sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
 
+  /* ---- open exceptions for a deal (BC Deal Exceptions list) ---- */
+  const exMatch = (r, g) => fv(r, EXCOL.ref) === g.ref && fv(r, EXCOL.entity).toUpperCase() === g.entity && fv(r, EXCOL.type).toUpperCase() === g.orderType.toUpperCase();
+  const exOf = g => exRows.filter(r => exMatch(r, g)).sort((a, b) => Number(b.id) - Number(a.id))[0] || null;
+  function exCell(g) {
+    const ex = exOf(g);
+    if (!ex) return "";
+    const by = fv(ex, EXCOL.claimedBy), mine = by.toLowerCase() === String(account.username || "").toLowerCase();
+    return h("div", {},
+      h("span", { class: "tag warn", title: fv(ex, EXCOL.reason) }, fv(ex, EXCOL.code) || "Exception"),
+      h("div", { class: "small muted" }, fv(ex, EXCOL.reason).slice(0, 160)),
+      by ? h("span", { class: "tag" + (mine ? " ok" : "") }, mine ? "Claimed by you" : "Claimed by " + by)
+         : h("button", { type: "button", class: "small ghost", disabled: busy, onclick: () => claimEx(ex) }, "Claim"));
+  }
+  async function claimEx(ex) {
+    busy = true; draw();
+    try {
+      const fresh = await spGet(exCtx, ex.id);
+      const by = fv(fresh, EXCOL.claimedBy);
+      if (by && by.toLowerCase() !== String(account.username || "").toLowerCase()) throw new Error(`${by} already claimed this deal.`);
+      await spWrite(exCtx, ex.id, { [EXCOL.claimedBy]: account.username, [EXCOL.claimedDate]: new Date().toISOString() }, fresh.eTag);
+      setStatus("Claimed. Review the deal, fix the cause, then create the order.", "ok");
+    } catch (e) { setStatus(e.status === 412 ? "Someone else just claimed it - refresh the list." : "Could not claim: " + e.message, "err"); }
+    finally { busy = false; refresh(); }
+  }
+  /* an order now exists for this deal: close its open exception rows */
+  async function resolveEx(g) {
+    if (!exCtx) return;
+    for (const r of exRows.filter(r => exMatch(r, g)))
+      await spWrite(exCtx, r.id, { [EXCOL.resolved]: new Date().toISOString() }, null);
+  }
+
   async function load() {
     const since = queueSettings().since ? new Date(queueSettings().since) : null;
     const notes = [], out = [];
@@ -2987,6 +3026,11 @@ function buildDealOrders() {
       if (missPost.length) notes.push(`Add these columns (Single line of text) to ${DO().listName} to use the Post buttons: ${missPost.join(", ")}.`);
     }
     catch (e) { notes.push(`Deal order list: ${e.message} Create it on the Operations site with these Single-line-of-text columns: ${DO_REQUIRED.join(", ")} (optional: ${[DOCOL.party, DOCOL.files, DOCOL.links, DOCOL.note, DOCOL.notified].join(", ")}; "${DOCOL.links}" is Multiple lines of text). The list title holds the Agreement ID. Orders cannot be created until it exists.`); }
+    exRows = []; exCtx = null;
+    if (DO().exceptionsListId || DO().exceptionsListName) {
+      try { exCtx = await exList(); exRows = (await spItems(exCtx)).filter(r => !fv(r, EXCOL.resolved)); }
+      catch (e) { notes.push("Exceptions list: " + e.message); }
+    }
     try { register = await spItems(await regList()); } catch (e) { register = []; notes.push("Register: " + e.message); }
     await Promise.all(["rec", "cc"].map(async s => {
       const src = PARTY_SOURCES[s];
@@ -3032,7 +3076,7 @@ function buildDealOrders() {
       ...loadNotes.map(n => h("div", {}, h("span", { class: "tag warn" }, "Check"), " ", n)));
     if (!g0) { pendingBox.replaceChildren(h("p", { class: "muted" }, "This company is not matched to MY or SG in presets.js (companyGroups).")); createdBox.replaceChildren(); return; }
     pendingBox.replaceChildren(!todo.length ? h("p", { class: "muted" }, "No approved deals waiting for an order.") : h("table", {},
-      h("thead", {}, h("tr", {}, ["Source", "Deal ID", "Counterparty", "Order", "Approved", "Volume", "Counterparty in BC", ""].map(x => h("th", {}, x)))),
+      h("thead", {}, h("tr", {}, ["Source", "Deal ID", "Counterparty", "Order", "Approved", "Volume", "Counterparty in BC", "Exception", ""].map(x => h("th", {}, x)))),
       h("tbody", {}, todo.map(g => {
         const party = partyFromRegister(g, register), lk = linkOf(g), vol = g.products.reduce((s, p) => s + p.qty, 0);
         return h("tr", {},
@@ -3040,7 +3084,8 @@ function buildDealOrders() {
           h("td", {}, g.orderType === "po" ? "Purchase Order" : "Sales Order"), h("td", {}, fmtDate(g.approvedTime)),
           h("td", { class: "num" }, fmtNum(vol)),
           h("td", {}, party ? h("span", { class: "tag ok" }, fv(party, RCOL.no)) : h("span", { class: "tag warn" }, `Not in BC yet – use Pending ${g.role === "supplier" ? "suppliers" : "customers"}`)),
-          h("td", {}, lk ? h("span", { class: "tag warn" }, `Interrupted – ${fv(lk, DOCOL.no)} exists`)
+          h("td", { class: "wrap small" }, exCell(g)),
+          h("td", {}, lk ? h("span", { class: "tag warn" }, fv(lk, DOCOL.no) ? `Interrupted – ${fv(lk, DOCOL.no)} exists` : "Being created – claimed by " + (fv(lk, DOCOL.by) || "someone"))
             : h("button", { type: "button", class: "small" + (openKey === g.key ? "" : " ghost"), disabled: !linksCtx || busy, onclick: () => openReview(g) }, "Review")));
       }))));
     const made = links.filter(l => normName(fv(l, DOCOL.company)) === normName(companyName()) && fv(l, DOCOL.status) === DO_STATUS.created)
@@ -3057,10 +3102,10 @@ function buildDealOrders() {
           h("td", {}, isNaN(d) ? "" : fmtDate(d)),
           fileLinksCell(fv(l, DOCOL.ref), inBc, "wrap small", h("span", { class: "muted" }, "none"), fv(l, DOCOL.links)),
           fileLinksCell(fv(l, DOCOL.ref), waiting, "wrap small", null, fv(l, DOCOL.links)),
-          h("td", { class: "wrap small" }, fv(l, DOCOL.postedDate) ? h("span", { class: "tag ok" }, `Posted ${fv(l, DOCOL.postedDate).slice(0, 10)} by ${fv(l, DOCOL.postedBy)}`) : h("span", { class: "tag" }, "Draft")),
+          h("td", { class: "wrap small" }, fv(l, DOCOL.flag) ? h("span", { class: "tag warn" }, "Deal " + fv(l, DOCOL.flag).toLowerCase() + " – posting blocked") : "", fv(l, DOCOL.stage) ? h("div", { class: "muted small" }, fv(l, DOCOL.stage)) : "", fv(l, DOCOL.postedDate) ? h("span", { class: "tag ok" }, `Posted ${fv(l, DOCOL.postedDate).slice(0, 10)} by ${fv(l, DOCOL.postedBy)}`) : h("span", { class: "tag" }, "Draft")),
           h("td", { class: "wrap" }, financeCell(l)),
           h("td", {}, isClosed(l) ? h("span", { class: "tag ok", title: "Finance has handled this order. It can only be viewed here." }, "Closed – view only") : h("span", { class: "row-actions", style: "margin:0;flex-wrap:wrap" },
-            fv(l, DOCOL.postedDate) ? "" : h("button", { type: "button", class: "small", disabled: busy || !postColsOk || postingLock.locked, title: postingLock.locked ? lockMessage() : postColsOk ? "" : "Add the Posted By / Posted Date columns first", onclick: () => postRow(l) }, `Post (${ORDERS[type.toLowerCase()].stepVerb})`),
+            fv(l, DOCOL.postedDate) ? "" : h("button", { type: "button", class: "small", disabled: busy || !postColsOk || postingLock.locked || !!fv(l, DOCOL.flag), title: postingLock.locked ? lockMessage() : postColsOk ? "" : "Add the Posted By / Posted Date columns first", onclick: () => postRow(l) }, `Post (${ORDERS[type.toLowerCase()].stepVerb})`),
             h("button", { type: "button", class: "small", disabled: busy || !colsOk, onclick: () => { pickFor = l; picker.click(); } }, "Upload files"),
             h("button", { type: "button", class: "small ghost", disabled: busy || !colsOk, onclick: () => syncFiles(l) }, waiting.length ? "Retry files" : "Sync files"),
             h("button", { type: "button", class: "small" + (fv(l, DOCOL.notified) ? " ghost" : ""), disabled: busy || !colsOk, onclick: () => notifyFinance(l) }, "Notify Finance"))));
@@ -3155,6 +3200,7 @@ function buildDealOrders() {
     const type = fv(l, DOCOL.type).toLowerCase(), no = fv(l, DOCOL.no), def = ORDERS[type];
     if (!(await stillOpen(l))) return;
     if (await postingBlocked()) return;   // posting lock
+    { const cur = await spGet(linksCtx, l.id).catch(() => l); if (fv(cur, DOCOL.flag)) { setStatus(`${no}: deal ${fv(cur, DOCOL.flag).toLowerCase()} – posting is blocked until the flag is cleared.`, "warn"); refresh(); return; } }
     if (!confirm(`${def.stepLabel} ${no} in Business Central (post)?\n\nThis ${def.stepVerb}s the stock and cannot be undone from this portal. Invoicing stays a separate step for Finance.`)) return;
     busy = true; draw();
     try {
@@ -3262,15 +3308,25 @@ function buildDealOrders() {
         const spec = { partyNo: partyBox.value, orderDate: date.value, external: g.ref, currencyCode: cur.value.trim().toUpperCase(), paymentTermCode: term.value.trim(),
           lines: [...rows.map(r => ({ lineType: "Item", item: r.item.value, description: "", qty: r.qty.value, cost: r.price.value === "" ? "" : r.price.value, locationCode: r.loc.value.trim(), vat: vat.value })),
                   { lineType: "Comment", description: `DEAL ${g.ref}`.slice(0, 100) }] };
+        // claim the deal BEFORE touching BC: a row in BC Deal Orders (Interrupted, no order no. yet) tells the flow and other users the deal is taken
+        row = await spCreate(linksCtx, { [DOCOL.ref]: g.ref, [DOCOL.source]: g.sourceLabel, [DOCOL.entity]: g.entity, [DOCOL.type]: key.toUpperCase(),
+          [DOCOL.company]: companyName(), [DOCOL.status]: DO_STATUS.interrupted, [DOCOL.by]: account.username, [DOCOL.date]: new Date().toISOString(),
+          [DOCOL.party]: g.company, [DOCOL.note]: "Claimed – creating the order", [DOCOL.stage]: "Draft creating" });
+        await new Promise(r => setTimeout(r, 1200));
+        const mineKey = linkKey(g.ref, g.sourceLabel, g.entity, key);
+        const rival = (await spItems(linksCtx)).find(r => r.id !== row.id && Number(r.id) < Number(row.id) &&
+          linkKey(fv(r, DOCOL.ref), fv(r, DOCOL.source), fv(r, DOCOL.entity), fv(r, DOCOL.type)) === mineKey);
+        if (rival) { try { await spDelete(linksCtx, row.id); } catch {} row = null; throw new Error(`Deal ${g.ref} was just taken by ${fv(rival, DOCOL.by) || "someone else"} (${fv(rival, DOCOL.status)}). Nothing was created.`); }
         const made = await orderCreators[key](spec, {
           onProgress: setStatus,
           onCreated: async o => {
             order = o;
-            row = await spCreate(linksCtx, { [DOCOL.ref]: g.ref, [DOCOL.source]: g.sourceLabel, [DOCOL.entity]: g.entity, [DOCOL.type]: key.toUpperCase(),
+            await spWrite(linksCtx, row.id, { [DOCOL.stage]: "Draft created", [DOCOL.ref]: g.ref, [DOCOL.source]: g.sourceLabel, [DOCOL.entity]: g.entity, [DOCOL.type]: key.toUpperCase(),
               [DOCOL.no]: o.number, [DOCOL.orderId]: o.id, [DOCOL.company]: companyName(), [DOCOL.status]: DO_STATUS.interrupted,
               [DOCOL.by]: account.username, [DOCOL.date]: new Date().toISOString(), [DOCOL.party]: g.company, [DOCOL.note]: "Started – not finished yet" });
           } });
         order = made.order;
+        try { await resolveEx(g); } catch { /* best effort */ }
         const notes = [...new Set(made.ctx.warnings)];
         let attachedNames = [];
         const chosen = fileBoxes.filter(x => x.cb.checked).map(x => x.f);
@@ -3297,6 +3353,7 @@ function buildDealOrders() {
         reviewBox.replaceChildren(); openKey = null;
       } catch (e) {
         const ord = e.order || order;
+        if (row && !ord) { try { await spDelete(linksCtx, row.id); } catch {} }   // nothing exists in BC: release the claim
         setStatus("Error: " + e.message + (ord ? ` (Draft ${ord.number} was created with ${e.done || 0} line(s); open it in Business Central to finish or delete it. The deal stays marked "Interrupted" until you delete its row in the ${DO().listName} list.)` : ""), "err");
       } finally { busy = false; createBtn.disabled = false; createPostBtn.disabled = false; applyLock(); refresh(); }
     }
