@@ -233,6 +233,8 @@ const PURCHASER_CODES = SETTINGS.purchaserCodes || ["ADDAM", "ASTON", "COLWEN", 
 const VENDOR_VAT = { MY: ["LOCAL", "EXPORT"], SG: ["PURCH-ZP", "PURCH-TX"] };
 function vendorVatList() { return VENDOR_VAT[companyGroup()] || null; }
 /* Vendor / customer names: capital letters, ending with SDN BHD or PTE LTD */
+/* email written to vendors / customers created from approved deals (not the contact person on the contract) */
+const PENDING_EMAIL = "operations@saxonrenewables.com";
 const NAME_SUFFIX = / (SDN BHD|PTE LTD)$/;
 const cleanName = v => String(v || "").toUpperCase().replace(/\s+/g, " ").trim();
 
@@ -1360,7 +1362,7 @@ function buildPartyQueue(role) {
     const swift = isAsset ? fv(p, "Swift Code").toUpperCase().replace(/\s/g, "") : "";
     const pre = {
       displayName: (g.company || "").toUpperCase(),
-      email: isAsset ? (fv(p, "Finance Email") || fv(p, "Email")).replace(/[,\s]+/g, ";").replace(/;+/g, ";").replace(/^;|;$/g, "") : "",
+      email: PENDING_EMAIL,
       phoneNumber: isAsset ? fv(p, "Phone Number") : "",
       addressLine1: addr.addressLine1.toUpperCase(), addressLine2: addr.addressLine2.toUpperCase(),
       city: addr.city.toUpperCase(), postalCode: addr.postalCode, country,
@@ -1407,7 +1409,7 @@ function buildPartyQueue(role) {
       : h("label", {}, "Customer ID", h("input", { type: "text", value: "Given by BC", disabled: true }), h("div", { class: "muted small" }, "BC default numbering"));
     const cardFields = h("div", { class: "grid" }, idBox,
       input("displayName", "Name", { required: true, upper: true, max: 100, full: true }),
-      input("email", "Email (separate several with ;)", { max: 80, full: true, hint: isAsset ? "" : "Not on the deal – type it in" }),
+      input("email", "Email (separate several with ;)", { max: 80, full: true, hint: "Company mailbox, not the contract contact" + (isAsset && (fv(p, "Finance Email") || fv(p, "Email")) ? ` (deal contact: ${fv(p, "Finance Email") || fv(p, "Email")})` : "") }),
       input("phoneNumber", "Phone", { max: 30, full: true }),
       input("addressLine1", "Address", { upper: true, max: 100, full: true }),
       input("addressLine2", "Address 2", { upper: true, max: 50, full: true }),
