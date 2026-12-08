@@ -454,8 +454,8 @@ const MASTER = {
   items: {
     title: "Part Numbers (Items)", singular: "item", endpoint: "items",
     fields: [
-      { key: "number", label: "Part no. (blank = auto)" },
-      { key: "displayName", label: "Description", required: true },
+      { key: "number", label: "Part no. (blank = auto)", full: true },
+      { key: "displayName", label: "Description", required: true, full: true },
       { key: "type", label: "Type", options: ["Inventory", "Service", "Non-Inventory"] },
       { key: "baseUnitOfMeasureCode", label: "Unit of measure (e.g. RECS)" },
       // picked automatically from the Part no. (e.g. T5250_MYSLR_V25 -> MYSLR); list = itemCategories in presets.js
