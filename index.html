@@ -76,6 +76,8 @@
   .fx h2 { font-size:.9rem; }
   @media (max-width:640px) { .block-head { flex-wrap:wrap; } }
   .span2 { grid-column: span 2; }
+  .full { grid-column: 1 / -1; }
+  .full input { min-width:0; }
   @media (max-width:640px) { .span2 { grid-column: auto; } }
   .comment-row { border:1px solid var(--line); border-left:4px solid #8a94a6; border-radius:6px; padding:.6rem .75rem; margin-bottom:.6rem; background:#fcfdfe; }
   .comment-row .block-head { margin-bottom:0; }
@@ -227,6 +229,17 @@ function locationFor(registry) {
   const row = (SETTINGS.locations || {})[registry], g = companyGroup();
   return row && g ? (row[g] || "") : "";
 }
+
+/* Purchaser Code (vendor card in BC). Written through the Saxon Portal API vendorExts page (field purchaserCode). */
+const PURCHASER_CODES = SETTINGS.purchaserCodes || ["ADDAM", "ASTON", "COLWEN", "EDMUND", "JESSIE", "JORDAN", "REIK", "ROSEANNE", "SHARON", "THAO", "TSU MAY"];
+/* VAT Bus. Posting Group choices for vendors / purchase orders, by entity */
+const VENDOR_VAT = { MY: ["LOCAL", "EXPORT"], SG: ["PURCH-ZP", "PURCH-TX"] };
+function vendorVatList() { return VENDOR_VAT[companyGroup()] || null; }
+/* Vendor / customer names: capital letters, ending with SDN BHD or PTE LTD */
+/* email written to vendors / customers created from approved deals (not the contact person on the contract) */
+const PENDING_EMAIL = "operations@saxonrenewables.com";
+const NAME_SUFFIX = / (SDN BHD|PTE LTD)$/;
+const cleanName = v => String(v || "").toUpperCase().replace(/\s+/g, " ").trim();
 
 const BC_SCOPE = ["https://api.businesscentral.dynamics.com/Financials.ReadWrite.All"];
 const BC_ROOT  = `https://api.businesscentral.dynamics.com/v2.0/${CONFIG.tenantId}/${CONFIG.environment}/api`;
@@ -446,8 +459,8 @@ const MASTER = {
   items: {
     title: "Part Numbers (Items)", singular: "item", endpoint: "items",
     fields: [
-      { key: "number", label: "Part no. (blank = auto)" },
-      { key: "displayName", label: "Description", required: true },
+      { key: "number", label: "Part no. (blank = auto)", full: true },
+      { key: "displayName", label: "Description", required: true, full: true },
       { key: "type", label: "Type", options: ["Inventory", "Service", "Non-Inventory"] },
       { key: "baseUnitOfMeasureCode", label: "Unit of measure (e.g. RECS)" },
       // picked automatically from the Part no. (e.g. T5250_MYSLR_V25 -> MYSLR); list = itemCategories in presets.js
@@ -460,37 +473,38 @@ const MASTER = {
       { key: "inventoryPostingGroupCode", label: "Inventory Posting Group", defaultFrom: "itemDefaults", upper: true }
     ],
     extVersion: "with an itemExts page",
-    columns: [["number","Part no."],["displayName","Description"],["type","Type"],["baseUnitOfMeasureCode","UoM"],["itemCategoryCode","Category"],["generalProductPostingGroupCode","Gen. Prod."],["inventoryPostingGroupCode","Inv. Posting"],["inventory","Inventory"]]
+    columns: [["number","Part no."],["displayName","Description"],["type","Type"],["baseUnitOfMeasureCode","UoM"],["itemCategoryCode","Category"],["generalProductPostingGroupCode","Gen. Prod."],["inventoryPostingGroupCode","Inv. Posting"],["inventory","Inventory"],["modified","Last modified"]]
   },
   vendors: {
-    title: "Suppliers (Vendors)", singular: "supplier", endpoint: "vendors",
+    title: "Vendors", singular: "vendor", endpoint: "vendors",
     fields: [
-      { key: "number", label: "Supplier ID", kind: "noSeries" },
-      { key: "displayName", label: "Name", required: true, upper: true },
-      { key: "email", label: "Email (separate several with ;)", kind: "emails" },
-      { key: "phoneNumber", label: "Phone" },
-      { key: "addressLine1", label: "Address", upper: true },
-      { key: "addressLine2", label: "Address 2", upper: true },
+      { key: "number", label: "Vendor ID", kind: "noSeries" },
+      { key: "displayName", label: "Name (CAPITAL LETTERS, ending with SDN BHD or PTE LTD)", required: true, upper: true, full: true, nameRule: true, placeholder: "E.G. ABC ENERGY SDN BHD" },
+      { key: "email", label: "Email (separate several with ;)", kind: "emails", full: true },
+      { key: "phoneNumber", label: "Phone", full: true },
+      { key: "addressLine1", label: "Address", upper: true, full: true },
+      { key: "addressLine2", label: "Address 2", upper: true, full: true },
       { key: "city", label: "City", upper: true },
       { key: "postalCode", label: "Postal code", upper: true },
       { key: "country", label: "Country code (e.g. MY)", upper: true },
       { key: "paymentTerms", label: "Payment Terms Code", kind: "paymentTerms" },
+      { key: "purchaserCode", label: "Purchaser Code", ext: true, options: PURCHASER_CODES },
       // posting groups (Saxon Portal API v1.4). Starting values follow the Supplier ID series: vendorSetup.seriesDefaults
       { key: "genBusPostingGroup", label: "Gen. Bus. Posting Group", required: true, ext: true, setup: "vendorSetup", optionsFrom: "genBusPostingGroups" },
       { key: "vendorPostingGroup", label: "Vendor Posting Group", required: true, ext: true, setup: "vendorSetup", optionsFrom: "vendorPostingGroups" },
       { key: "vatBusPostingGroup", label: "VAT Bus. Posting Group", ext: true, setup: "vendorSetup", optionsFrom: "vatBusPostingGroups", sendEmpty: true }
     ],
     extVersion: "v1.4", seriesSetup: "vendorSetup",
-    columns: [["number","Supplier ID"],["displayName","Name"],["email","Email"],["phoneNumber","Phone"],["city","City"]]
+    columns: [["number","Vendor ID"],["displayName","Name"],["email","Email"],["phoneNumber","Phone"],["city","City"],["modified","Last modified"]]
   },
   customers: {
     title: "Customers", singular: "customer", endpoint: "customers",
     fields: [
-      { key: "displayName", label: "Customer name", required: true, upper: true },
-      { key: "email", label: "Email (separate several with ;)", kind: "emails" },
-      { key: "phoneNumber", label: "Phone" },
-      { key: "addressLine1", label: "Address", upper: true },
-      { key: "addressLine2", label: "Address 2", upper: true },
+      { key: "displayName", label: "Customer name (CAPITAL LETTERS, ending with SDN BHD or PTE LTD)", required: true, upper: true, full: true, nameRule: true, placeholder: "E.G. ABC ENERGY SDN BHD" },
+      { key: "email", label: "Email (separate several with ;)", kind: "emails", full: true },
+      { key: "phoneNumber", label: "Phone", full: true },
+      { key: "addressLine1", label: "Address", upper: true, full: true },
+      { key: "addressLine2", label: "Address 2", upper: true, full: true },
       { key: "city", label: "City", upper: true },
       { key: "postalCode", label: "Postal code", upper: true },
       { key: "country", label: "Country code (e.g. MY)", upper: true },
@@ -502,21 +516,21 @@ const MASTER = {
       { key: "idNo", label: "ID No.", ext: true, upper: true }
     ],
     noteAuto: "Customer ID is given automatically by BC.",
-    columns: [["number","Customer ID"],["displayName","Name"],["email","Email"],["phoneNumber","Phone"],["city","City"]]
+    columns: [["number","Customer ID"],["displayName","Name"],["email","Email"],["phoneNumber","Phone"],["city","City"],["modified","Last modified"]]
   }
 };
 
 const ORDERS = {
   po: {
     title: "Purchase Orders", endpoint: "purchaseOrders", linesEndpoint: "purchaseOrderLines",
-    partyKey: "vendorNumber", partyLabel: "Supplier", partyLookup: "vendors",
+    partyKey: "vendorNumber", partyLabel: "Vendor", partyLookup: "vendors",
     priceKey: "directUnitCost", priceLabel: "Unit cost",
     extKey: null,
     postAction: "receiveAndInvoice",
     stepLabel: "Receive", stepVerb: "receive", stepPast: "received",
     stepQtyKey: "receiveQuantity",
     doneQtyKey: "receivedQuantity",
-    columns: [["number","PO no."],["vendorNumber","Supplier"],["vendorName","Name"],["orderDate","Date"],["status","Status"],["totalAmountIncludingTax","Total"]]
+    columns: [["number","PO no."],["vendorNumber","Vendor"],["vendorName","Name"],["orderDate","Date"],["status","Status"],["totalAmountIncludingTax","Total"]]
   },
   so: {
     title: "Sales Orders", endpoint: "salesOrders", linesEndpoint: "salesOrderLines",
@@ -533,8 +547,8 @@ const ORDERS = {
 
 const TABS = [
   { id: "items",     label: "Part Number", build: () => buildMaster("items") },
-  { id: "vendors",   label: "Supplier",    build: () => buildMaster("vendors") },
-  { id: "supplierQueue", label: "Pending suppliers", build: () => buildPartyQueue("supplier") },
+  { id: "vendors",   label: "Vendor",    build: () => buildMaster("vendors") },
+  { id: "supplierQueue", label: "Pending vendors", build: () => buildPartyQueue("supplier") },
   { id: "customers", label: "Customer",    build: () => buildMaster("customers") },
   { id: "customerQueue", label: "Pending customers", build: () => buildPartyQueue("customer") },
   { id: "inventory", label: "Inventory",   build: () => buildInventory() },
@@ -569,7 +583,10 @@ function buildMaster(key) {
   const listBox = h("div", { class: "tablewrap" });
   const controls = {};   // key -> { get(), reset() }
   const setupOf = f => SETTINGS[f.setup || "customerSetup"] || {};
-  const optionsOf = f => setupOf(f)[f.optionsFrom] || [];
+  const optionsOf = f => {
+    if (key === "vendors" && f.key === "vatBusPostingGroup" && vendorVatList()) return vendorVatList().map(c => ({ code: c }));
+    return setupOf(f)[f.optionsFrom] || [];
+  };
   /* dropdown starting values that follow the chosen number series and the company (e.g. PP-VENNO1 in SG -> LOCAL / TRADE / PURCH-ZP) */
   const seriesDriven = [], touched = {};
   let currentSeries = () => "";
@@ -641,12 +658,17 @@ function buildMaster(key) {
       controls[f.key] = { get: () => input.value, reset() { touched[f.key] = false; input.value = seriesDefault(f.key); } };
       return h("label", {}, f.label + (f.required ? " *" : ""), input);
     }
-    if (f.options) input = h("select", {}, h("option", { value: "" }, "(default)"), f.options.map(o => h("option", { value: o }, o)));
+    if (f.options) input = h("select", {}, h("option", { value: "" }, f.ext ? "(none)" : "(default)"), f.options.map(o => h("option", { value: o }, o)));
     else input = h("input", { type: f.type === "number" ? "number" : "text", required: !!f.required, value: def0,
                               step: f.type === "number" ? "any" : undefined, class: f.upper ? "upper" : undefined,
+                              placeholder: f.placeholder || undefined,
                               maxlength: f.kind === "emails" ? "80" : undefined });
+    if (f.upper && input.tagName === "INPUT") input.addEventListener("input", () => {   // what you see is what is saved: capitals only
+      const a = input.selectionStart, b = input.selectionEnd, u = input.value.toUpperCase();
+      if (u !== input.value) { input.value = u; try { input.setSelectionRange(a, b); } catch {} }
+    });
     controls[f.key] = { get: () => input.value.trim(), reset() { input.value = def0; } };
-    return h("label", {}, f.label, input);
+    return h("label", { class: f.full ? "full" : undefined }, f.label, input);
   });
   applySeriesDefaults();
   // Part Number tab: choose the Item Category Code as the user types the Part no.
@@ -698,6 +720,12 @@ function buildMaster(key) {
         if (bad.length) throw new Error("Email not valid: " + bad.join(", "));
         body.email = list.join(";"); shown.push([f.label, body.email]); continue;
       }
+      if (f.nameRule) {
+        const nm = cleanName(v);
+        if (!NAME_SUFFIX.test(nm)) throw new Error(`${def.singular[0].toUpperCase() + def.singular.slice(1)} name must be in CAPITAL LETTERS and end with SDN BHD or PTE LTD (e.g. ABC ENERGY SDN BHD).`);
+        body[f.key] = nm;
+        shown.push([f.label, nm]); continue;
+      }
       body[f.key] = f.type === "number" ? Number(v) : (f.upper ? v.toUpperCase() : v);
       shown.push([f.label, String(body[f.key])]);
     }
@@ -711,7 +739,7 @@ function buildMaster(key) {
       if (same.length) warnings.push(`A ${def.singular} with the same name already exists: ${same.map(r => r.number).join(", ")}`);
     } catch (e) { if (/already exists/.test(e.message)) throw e; }
     if (Object.keys(extBody).length && !(await lineExtAvailable(key)))
-      warnings.push(`The Saxon Portal API extension ${def.extVersion || "v1.3"} is not installed yet, so ${key === "items" ? "the Classification Code" : "posting groups" + (key === "customers" ? " and MyInvois fields" : "")} will NOT be set – you would need to fill ${key === "items" ? "it" : "them"} in BC.`);
+      warnings.push(`The Saxon Portal API extension ${def.extVersion || "v1.3"} is not installed yet, so ${key === "items" ? "the Classification Code" : (key === "vendors" ? "the Purchaser Code and posting groups" : "posting groups" + (key === "customers" ? " and MyInvois fields" : ""))} will NOT be set – you would need to fill ${key === "items" ? "it" : "them"} in BC.`);
     if (def.noteAuto) shown.unshift([def.fields[0].key === "displayName" ? "Customer ID" : "ID", "(given automatically by BC)"]);
     return { body, extBody, series, shown, warnings };
   }
@@ -755,13 +783,26 @@ function buildMaster(key) {
       let extNote = "", kind = "ok";
       if (Object.keys(pending.extBody || {}).length) {
         const what = key === "items" ? "Classification code" : key === "customers" ? "Posting groups and MyInvois fields" : "Posting groups";
+        const { purchaserCode, ...mainExt } = pending.extBody;   // Purchaser Code goes in its own call (needs the purchaserCode field on the vendorExts page)
         setStatus(`Created ${rec.number}. Setting ${what.toLowerCase()}...`);
-        try {
-          await bcFetch(`${extBase(key)}(${rec.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(pending.extBody) });
-          extNote = ` ${what} set.`;
-        } catch (e) {
-          extNote = ` BUT ${what.toLowerCase()} were not set (${e.message}) – please fill them in on the ${def.singular} card in BC.`;
-          kind = "warn";
+        if (Object.keys(mainExt).length) {
+          try {
+            await bcFetch(`${extBase(key)}(${rec.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(mainExt) });
+            extNote = ` ${what} set.`;
+          } catch (e) {
+            extNote = ` BUT ${what.toLowerCase()} were not set (${e.message}) – please fill them in on the ${def.singular} card in BC.`;
+            kind = "warn";
+          }
+        }
+        if (purchaserCode) {
+          setStatus(`Created ${rec.number}. Setting Purchaser Code...`);
+          try {
+            await bcFetch(`${extBase(key)}(${rec.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify({ purchaserCode }) });
+            extNote += " Purchaser Code set.";
+          } catch (e) {
+            extNote += ` BUT the Purchaser Code was not set (${e.message}) – the vendorExts page in the Saxon Portal API needs a purchaserCode field; set it on the vendor card in BC for now.`;
+            kind = "warn";
+          }
         }
       }
       setStatus(`Created ${def.singular} ${rec.number} - ${rec.displayName}.` + extNote, kind);
@@ -776,8 +817,12 @@ function buildMaster(key) {
   async function refresh() {
     try {
       listBox.replaceChildren(h("p", { class: "muted" }, "Loading..."));
-      const data = await co(`/${def.endpoint}?$top=50&$orderby=lastModifiedDateTime desc`);
-      renderTable(listBox, def.columns, data.value);
+      const data = await co(`/${def.endpoint}?$top=10&$orderby=lastModifiedDateTime desc`);
+      const rows = data.value.slice()
+        .sort((a, b) => String(b.lastModifiedDateTime || "").localeCompare(String(a.lastModifiedDateTime || "")))   // newest on top
+        .slice(0, 10)
+        .map(r => { const d = new Date(r.lastModifiedDateTime); return { ...r, modified: isNaN(d) ? "" : d.toLocaleString(undefined, { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) }; });
+      renderTable(listBox, def.columns, rows);
     } catch (e) { listBox.replaceChildren(h("p", { class: "muted" }, "Could not load list: " + e.message)); }
   }
   refreshers[key] = refresh;
@@ -786,14 +831,14 @@ function buildMaster(key) {
     h("div", { class: "card" }, h("h2", {}, "Create " + def.singular),
       def.noteAuto ? h("p", { class: "muted small", style: "margin-top:-.4rem" }, def.noteAuto) : "", form),
     previewCard,
-    h("div", { class: "card" }, h("h2", {}, "Latest " + def.title),
+    h("div", { class: "card" }, h("h2", {}, "Latest 10 " + def.title + " (newest on top)"),
       h("div", { class: "row-actions" }, h("button", { type: "button", class: "ghost", onclick: refresh }, "Refresh")),
       listBox)
   );
 }
 
 /* =====================================================================
-   PENDING SUPPLIERS / PENDING CUSTOMERS tabs
+   PENDING VENDORS / PENDING CUSTOMERS tabs
    Approved deals from three SharePoint lists become BC suppliers or customers:
      - Asset Approval Record List (asset deals)        -> suppliers
        results are written to the BC* columns on the list items
@@ -856,8 +901,8 @@ const PARTY_SOURCES = {
   cc:    { label: "CC",    list: () => CONFIG.graph.ccListId,    refCol: "Agreement ID (Assigned to BD)", typeCol: "Supply/Demand", required: [] }
 };
 const ROLE_DEF = {
-  supplier: { tab: "supplierQueue", tabLabel: "Pending suppliers", regRole: "Supplier", endpoint: "vendors", lookup: "vendors",
-              noun: "supplier", sources: ["asset", "rec", "cc"], title: "Suppliers from approved deals" },
+  supplier: { tab: "supplierQueue", tabLabel: "Pending vendors", regRole: "Supplier", endpoint: "vendors", lookup: "vendors",
+              noun: "vendor", sources: ["asset", "rec", "cc"], title: "Vendors from approved deals" },
   customer: { tab: "customerQueue", tabLabel: "Pending customers", regRole: "Customer", endpoint: "customers", lookup: "customers",
               noun: "customer", sources: ["rec", "cc"], title: "Customers from approved deals" }
 };
@@ -1242,7 +1287,7 @@ function buildPartyQueue(role) {
     const src = g => PARTY_SOURCES[g.source].label;
     if (view === "pending") {
       listBox.replaceChildren(h("table", {},
-        h("thead", {}, h("tr", {}, ["Source", "Asset / Agreement ID", R.noun === "customer" ? "Buyer" : "Supplier", "Type", "Approved", "Items", "Status", ""].map(x => h("th", {}, x)))),
+        h("thead", {}, h("tr", {}, ["Source", "Asset / Agreement ID", R.noun === "customer" ? "Buyer" : "Vendor", "Type", "Approved", "Items", "Status", ""].map(x => h("th", {}, x)))),
         h("tbody", {}, rows.map(g => h("tr", {},
           h("td", {}, h("span", { class: "tag" }, src(g))), h("td", {}, g.ref), h("td", { class: "wrap" }, g.company),
           h("td", {}, g.typeLabel), h("td", {}, fmtDate(g.approvedTime)),
@@ -1320,7 +1365,7 @@ function buildPartyQueue(role) {
     const swift = isAsset ? fv(p, "Swift Code").toUpperCase().replace(/\s/g, "") : "";
     const pre = {
       displayName: (g.company || "").toUpperCase(),
-      email: isAsset ? (fv(p, "Finance Email") || fv(p, "Email")).replace(/[,\s]+/g, ";").replace(/;+/g, ";").replace(/^;|;$/g, "") : "",
+      email: PENDING_EMAIL,
       phoneNumber: isAsset ? fv(p, "Phone Number") : "",
       addressLine1: addr.addressLine1.toUpperCase(), addressLine2: addr.addressLine2.toUpperCase(),
       city: addr.city.toUpperCase(), postalCode: addr.postalCode, country,
@@ -1334,6 +1379,8 @@ function buildPartyQueue(role) {
       bankName: isAsset ? fv(p, "Bank Name").toUpperCase() : "", bankAccountNo: isAsset ? fv(p, "Bank Account Number").replace(/\s/g, "") : "",
       swiftCode: swift, bankCode: (swift || "MAIN").slice(0, 20)
     };
+
+    if (isSupplier && vendorVatList() && !vendorVatList().includes(pre.vatBusPostingGroup)) pre.vatBusPostingGroup = "";   // choose from the entity's list
 
     // ----- form -----
     const ctl = {};
@@ -1353,7 +1400,7 @@ function buildPartyQueue(role) {
         el = h("input", { type: "text", value: pre[key] || "", class: o.upper ? "upper" : undefined, maxlength: o.max ? String(o.max) : undefined });
       }
       ctl[key] = { el, label, o, get: () => { const v = el.value.trim(); return o.upper ? v.toUpperCase() : v; } };
-      return h("label", { class: o.span ? "span2" : undefined }, label + (o.required ? " *" : ""), el, o.hint ? h("div", { class: "muted small" }, o.hint) : "");
+      return h("label", { class: o.full ? "full" : o.span ? "span2" : undefined }, label + (o.required ? " *" : ""), el, o.hint ? h("div", { class: "muted small" }, o.hint) : "");
     }
     function copyBtn(key) {
       return h("button", { type: "button", class: "small ghost", style: "margin-top:.2rem", onclick: async ev => {
@@ -1361,14 +1408,14 @@ function buildPartyQueue(role) {
     }
 
     const idBox = isSupplier
-      ? h("label", {}, "Supplier ID", h("input", { type: "text", value: `${series} (next no.)`, disabled: true }), h("div", { class: "muted small" }, "Fixed for deal suppliers"))
+      ? h("label", {}, "Vendor ID", h("input", { type: "text", value: `${series} (next no.)`, disabled: true }), h("div", { class: "muted small" }, "Fixed for deal vendors"))
       : h("label", {}, "Customer ID", h("input", { type: "text", value: "Given by BC", disabled: true }), h("div", { class: "muted small" }, "BC default numbering"));
     const cardFields = h("div", { class: "grid" }, idBox,
-      input("displayName", "Name", { required: true, upper: true, max: 100, span: true }),
-      input("email", "Email (separate several with ;)", { max: 80, span: true, hint: isAsset ? "" : "Not on the deal – type it in" }),
-      input("phoneNumber", "Phone", { max: 30 }),
-      input("addressLine1", "Address", { upper: true, max: 100, span: true }),
-      input("addressLine2", "Address 2", { upper: true, max: 50 }),
+      input("displayName", "Name", { required: true, upper: true, max: 100, full: true }),
+      input("email", "Email (separate several with ;)", { max: 80, full: true, hint: "Company mailbox, not the contract contact" + (isAsset && (fv(p, "Finance Email") || fv(p, "Email")) ? ` (deal contact: ${fv(p, "Finance Email") || fv(p, "Email")})` : "") }),
+      input("phoneNumber", "Phone", { max: 30, full: true }),
+      input("addressLine1", "Address", { upper: true, max: 100, full: true }),
+      input("addressLine2", "Address 2", { upper: true, max: 50, full: true }),
       input("city", "City", { upper: true, max: 30 }),
       input("postalCode", "Postal code", { upper: true, max: 20 }),
       input("country", "Country code", { upper: true, max: 10, hint: isAsset ? "" : `From Entity. Deal country: ${dealCountry || "(blank)"}` }),
@@ -1380,8 +1427,9 @@ function buildPartyQueue(role) {
     const extFields = h("div", { class: "grid" },
       input("genBusPostingGroup", "Gen. Bus. Posting Group", { required: true, ext: true, options: (isSupplier ? vs.genBusPostingGroups : null) || cs.genBusPostingGroups }),
       isSupplier
-        ? [input("vendorPostingGroup", "Vendor Posting Group", { required: true, ext: true, options: vs.vendorPostingGroups }),
-           input("vatBusPostingGroup", "VAT Bus. Posting Group", { required: true, ext: true, options: vs.vatBusPostingGroups || (SETTINGS.vatGroups || {}).po }),
+        ? [input("purchaserCode", "Purchaser Code", { ext: true, options: PURCHASER_CODES }),
+           input("vendorPostingGroup", "Vendor Posting Group", { required: true, ext: true, options: vs.vendorPostingGroups }),
+           input("vatBusPostingGroup", "VAT Bus. Posting Group", { required: true, ext: true, options: vendorVatList() || vs.vatBusPostingGroups || (SETTINGS.vatGroups || {}).po }),
            hasExt ? regLabel : ""]
         : input("customerPostingGroup", "Customer Posting Group", { required: true, ext: true, options: cs.customerPostingGroups }),
       ...(myInvois ? [
@@ -1581,6 +1629,7 @@ function buildPartyQueue(role) {
 
     async function doCreate() {
       try { validate(); } catch (e) { setStatus(e.message, "err"); return; }
+      if (!NAME_SUFFIX.test(cleanName(ctl.displayName.get())) && !confirm(`The name "${ctl.displayName.get()}" does not end with SDN BHD or PTE LTD.\n\nCreate this ${R.noun} anyway?`)) return;
       if (matches.length && !confirm(`BC may already have this ${R.noun} (${matches.map(m => m.number).join(", ")}). Create a NEW one anyway?`)) return;
       lock(true);
       const notes = [];
@@ -1598,7 +1647,7 @@ function buildPartyQueue(role) {
           // vendor number from the fixed series – an interrupted attempt's number is reused
           if (!number) { setStatus(`Taking the next number from ${series}...`); number = await nextNumberFrom(series); await handler.saveNumber(number); }
           if (!rec) rec = await findByNumber(number);
-          if (!rec) { setStatus(`Creating supplier ${number}...`); rec = await co(`/vendors`, { method: "POST", body: JSON.stringify({ number, ...body }) }); }
+          if (!rec) { setStatus(`Creating vendor ${number}...`); rec = await co(`/vendors`, { method: "POST", body: JSON.stringify({ number, ...body }) }); }
           else notes.push(`${number} already existed from an earlier attempt – reused it`);
         } else {
           if (!rec) {
@@ -1621,6 +1670,12 @@ function buildPartyQueue(role) {
           if (!ext.idNo) delete ext.idType;   // ID Type only together with an ID No.
           try { await bcFetch(`${extBase(extKind)}(${rec.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify(ext) }); }
           catch (e) { notes.push(`posting groups / MyInvois NOT set (${e.message})`); }
+          // Purchaser Code in its own call, so a missing purchaserCode field on the vendorExts page cannot block the posting groups
+          const pc = isSupplier && ctl.purchaserCode ? ctl.purchaserCode.get() : "";
+          if (pc) {
+            try { await bcFetch(`${extBase(extKind)}(${rec.id})`, { method: "PATCH", headers: { "If-Match": "*" }, body: JSON.stringify({ purchaserCode: pc }) }); }
+            catch (e) { notes.push(`Purchaser Code NOT set (${e.message}) – the vendorExts page needs a purchaserCode field`); }
+          }
         } else notes.push(`posting groups not set – Saxon Portal API ${isSupplier ? "v1.4" : "v1.3"} is not installed`);
         // bank account (suppliers, v1.4)
         const acct = isSupplier ? ctl.bankAccountNo.get() : "";
@@ -1674,6 +1729,17 @@ function buildPartyQueue(role) {
     const rejectBtn = h("button", { type: "button", class: "danger", onclick: () => { rejectArea.classList.remove("hidden"); rejectReason.focus(); } }, "Reject…");
     const actionBtns = [createBtn, rejectBtn];
 
+    // name rule as a warning only: overseas counterparties may not end with SDN BHD / PTE LTD, so creating is never blocked
+    const nameWarn = h("div", { class: "full small" });
+    const checkName = () => {
+      const nm = cleanName(ctl.displayName.get());
+      nameWarn.replaceChildren(...(nm && !NAME_SUFFIX.test(nm)
+        ? [h("span", { class: "tag warn" }, "Check"), " The name does not end with SDN BHD or PTE LTD. You can still create it (e.g. for an overseas company), but please check it first."]
+        : []));
+    };
+    ctl.displayName.el.closest("label").after(nameWarn);
+    ctl.displayName.el.addEventListener("input", checkName);
+    checkName();
     ctl.displayName.el.addEventListener("change", runDupCheck);
     if (ctl.registrationNumber) ctl.registrationNumber.el.addEventListener("change", runDupCheck);
     runDupCheck();
@@ -1698,12 +1764,12 @@ function buildPartyQueue(role) {
         agreementUrl ? [" · ", h("a", { href: agreementUrl, target: "_blank", rel: "noopener" }, "Agreement file")] : ""),
       interrupted,
       isAsset ? "" : h("p", { class: "small" }, h("span", { class: "tag" }, "Note"),
-        ` The ${PARTY_SOURCES[g.source].label} deal only gives the ${isSupplier ? "seller" : "buyer"} name, currency and payment term – fill in the rest before creating. Once created or linked, later deals for “${g.company}” (${g.entity}) are linked automatically.`),
+        ` The ${PARTY_SOURCES[g.source].label} deal only gives the ${isSupplier ? "vendor" : "buyer"} name, currency and payment term – fill in the rest before creating. Once created or linked, later deals for “${g.company}” (${g.entity}) are linked automatically.`),
       dupBox, linkArea,
       isAsset ? [h("div", { class: "sub" }, "Original invoice address on the deal"),
                  h("div", { class: "party-info", style: "white-space:pre-line" }, fv(p, "Invoice Address") || "(blank)"),
                  ...addr.notes.map(n => h("p", { class: "small" }, h("span", { class: "tag warn" }, "Check"), " ", n))] : "",
-      h("div", { class: "sub" }, isSupplier ? "Supplier card" : "Customer card"), cardFields,
+      h("div", { class: "sub" }, isSupplier ? "Vendor card" : "Customer card"), cardFields,
       hasExt
         ? [h("div", { class: "sub" }, isSupplier ? "Posting groups & registration" : "Posting groups" + (myInvois ? " & MyInvois" : "")), extFields]
         : h("p", { class: "small" }, h("span", { class: "tag warn" }, `${isSupplier ? "v1.4" : "v1.3"} not installed`), " Posting groups and MyInvois fields will not be set – fill them in BC after creating."),
@@ -1966,7 +2032,7 @@ function buildOrder(key) {
   const isPO = key === "po";
   const listBox = h("div", { class: "tablewrap" });
   const num = v => Number(v) || 0;
-  const VAT_LIST = ((SETTINGS.vatGroups || {})[key]) || ["LOCAL", "EXPORT"];
+  const VAT_LIST = (isPO && vendorVatList()) || ((SETTINGS.vatGroups || {})[key]) || ["LOCAL", "EXPORT"];
   const vatOptions = sel => VAT_LIST.map(v => h("option", { value: v, selected: v === sel }, v));
 
   /* ---- header ---- */
@@ -3158,7 +3224,7 @@ function buildDealOrders() {
           h("td", {}, h("span", { class: "tag" }, g.sourceLabel)), h("td", {}, g.ref), h("td", { class: "wrap" }, g.company),
           h("td", {}, g.orderType === "po" ? "Purchase Order" : "Sales Order"), h("td", {}, fmtDate(g.approvedTime)),
           h("td", { class: "num" }, fmtNum(vol)),
-          h("td", {}, party ? h("span", { class: "tag ok" }, fv(party, RCOL.no)) : h("span", { class: "tag warn" }, `Not in BC yet – use Pending ${g.role === "supplier" ? "suppliers" : "customers"}`)),
+          h("td", {}, party ? h("span", { class: "tag ok" }, fv(party, RCOL.no)) : h("span", { class: "tag warn" }, `Not in BC yet – use Pending ${g.role === "supplier" ? "vendors" : "customers"}`)),
           h("td", { class: "wrap small" }, exCell(g)),
           h("td", {}, lk ? h("span", { class: "tag warn" }, fv(lk, DOCOL.no) ? `Interrupted – ${fv(lk, DOCOL.no)} exists` : "Being created – claimed by " + (fv(lk, DOCOL.by) || "someone"))
             : h("button", { type: "button", class: "small" + (openKey === g.key ? "" : " ghost"), disabled: !linksCtx || busy, onclick: () => openReview(g) }, "Review")));
@@ -3313,7 +3379,7 @@ function buildDealOrders() {
   }
   async function buildDealReview(g) {
     const key = g.orderType, def = ORDERS[key], isPO = key === "po", grp = companyGroup();
-    const VAT_LIST = (SETTINGS.vatGroups || {})[key] || ["LOCAL", "EXPORT"];
+    const VAT_LIST = (isPO && vendorVatList()) || (SETTINGS.vatGroups || {})[key] || ["LOCAL", "EXPORT"];
     const items = await lookups.items();
     const party = partyFromRegister(g, register);
     const partyBox = searchBox({ placeholder: `Type ${def.partyLabel.toLowerCase()} no. or name`, source: lookups[def.partyLookup] });
@@ -3474,7 +3540,7 @@ function buildDealOrders() {
       h("div", { class: "card-head" }, h("h2", {}, `${g.sourceLabel} ${g.ref} – ${g.company}`),
         h("button", { type: "button", class: "small ghost", onclick: () => { reviewBox.replaceChildren(); openKey = null; draw(); } }, "Close")),
       h("p", { class: "muted small", style: "margin-top:-.4rem" }, `${g.typeLabel} · Entity ${g.entity} → ${companyName()} · approved ${g.approvedBy ? "by " + g.approvedBy + " " : ""}on ${fmtDate(g.approvedTime)} · Sales PIC ${fv(g.primary, "Title")}`),
-      party ? "" : h("p", { class: "small" }, h("span", { class: "tag warn" }, "No BC link"), ` This counterparty is not linked to a BC ${def.partyLabel.toLowerCase()} yet. Create or link it in the Pending ${isPO ? "suppliers" : "customers"} tab, or pick one here.`),
+      party ? "" : h("p", { class: "small" }, h("span", { class: "tag warn" }, "No BC link"), ` This counterparty is not linked to a BC ${def.partyLabel.toLowerCase()} yet. Create or link it in the Pending ${isPO ? "vendors" : "customers"} tab, or pick one here.`),
       h("div", { class: "grid" },
         h("label", {}, def.partyLabel + " (BC)", partyBox.el), h("label", {}, "Order / document date", date),
         h("label", {}, "VAT Bus. Posting Group", vat, vatWhy ? h("span", { class: "muted small" }, vatWhy) : ""), h("label", {}, fxNeeded ? `Order currency (${lcy}, converted at BNM rate)` : "Order currency", cur),
