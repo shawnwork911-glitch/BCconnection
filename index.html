@@ -99,6 +99,10 @@
   .dealmsg.warn { background:var(--warn-bg); color:var(--warn); }
   #lockbar { margin:0 1rem .75rem; padding:.6rem .8rem; border-radius:6px; background:#fdecea; color:#8a1c12; border:1px solid #f3b8b2; display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; }
   #lockbar b { white-space:nowrap; }
+  #autobar { margin:0 1rem .75rem; padding:.45rem .8rem; border-radius:6px; background:#eef4ea; color:#2d5a1e; border:1px solid #cfe0c6; display:flex; gap:.75rem; align-items:center; flex-wrap:wrap; font-size:.9rem; }
+  #autobar.off { background:#fff4e0; color:#7a4a00; border-color:#f0d49a; }
+  #autobar b { white-space:nowrap; }
+  #autobar .grow { flex:1; min-width:200px; }
   #lockbar .grow { flex:1; min-width:200px; }
 </style>
 </head>
@@ -113,6 +117,7 @@
 
 <div id="status">Not signed in.</div>
 <div id="lockbar" class="hidden" role="alert"></div>
+<div id="autobar" class="hidden" role="status"></div>
 
 <main id="app" class="hidden">
   <nav id="tabs"></nav>
@@ -185,6 +190,9 @@ const CONFIG = {
   // While Locked = Yes, nobody can post (receive / ship) from this portal; drafts can still be saved.
   // failClosed: if the list cannot be read (missing, no permission, network), posting stays blocked.
   postingLock: { enabled: true, listName: "BC Posting Lock", listId: "", failClosed: true, recheckSeconds: 60 },
+  // Automation kill switch: a second row in the BC Posting Lock list, titled "Automation".
+  // Locked = Yes pauses the Power Automate flow (it reads this row before every run). Missing row = flow stays off.
+  automation: { enabled: true, rowTitle: "Automation", recheckSeconds: 60 },
   lowStockThreshold: 10         // inventory at or below this is highlighted
 };
 /* ======================================== */
@@ -983,6 +991,58 @@ async function postingBlocked() {
   catch (e) { setStatus(e.message, "warn"); return true; }
 }
 
+/* ---------- automation kill switch (row "Automation" in the BC Posting Lock list, CONFIG.automation) ----------
+   The Power Automate flow reads this same row before every run: Locked = Yes (or anything unclear) means it does nothing.
+   The portal only shows the state and lets an Ops user with edit rights on the list flip it. */
+const autoState = { paused: true, known: false, reason: "", by: "", error: "", itemId: "", ctx: null, boolType: false };
+const autoBar = document.getElementById("autobar");
+async function readAutomation() {
+  const c = CONFIG.automation, p = CONFIG.postingLock;
+  if (!c || !c.enabled || !p) return;
+  try {
+    const ctx = await spList(p.listId || { title: p.listName }, ["Locked"]);
+    const items = await spItems(ctx);
+    const it = items.find(i => fv(i, "Title").toLowerCase() === String(c.rowTitle || "Automation").toLowerCase());
+    if (!it) { Object.assign(autoState, { paused: true, known: false, reason: "", by: "", error: `no row titled "${c.rowTitle}" in the ${ctx.label} list`, itemId: "", ctx }); return; }
+    const raw = it.f[ctx.col["Locked"]];
+    const v = fv(it, "Locked").toLowerCase();
+    const open = ["no", "false", "0", "unlocked", "open"].includes(v);
+    Object.assign(autoState, { paused: !open, known: true, reason: fv(it, "Reason"), by: "", error: "", itemId: it.id, ctx, boolType: typeof raw === "boolean" });
+  } catch (e) {
+    Object.assign(autoState, { paused: true, known: false, reason: "", by: "", error: String(e.message || e).replace(/^SharePoint \d+: /, "").slice(0, 160), itemId: "", ctx: null });
+  }
+}
+function drawAutomation() {
+  const c = CONFIG.automation;
+  if (!c || !c.enabled) { autoBar.classList.add("hidden"); return; }
+  autoBar.classList.remove("hidden");
+  autoBar.classList.toggle("off", autoState.paused);
+  const label = autoState.error ? "Automation off" : autoState.paused ? "Automation paused" : "Automation running";
+  const text = autoState.error ? `The switch could not be used: ${autoState.error}. The flow stays off until it is fixed.`
+             : autoState.paused ? (autoState.reason || "No orders are created or sent to Finance by the flow. Manual work is not affected.")
+             : "The flow creates draft orders and Finance requests from approved deals.";
+  autoBar.replaceChildren(h("b", {}, label), h("span", { class: "grow" }, text),
+    autoState.itemId ? h("button", { type: "button", class: "ghost small", onclick: toggleAutomation }, autoState.paused ? "Resume automation" : "Pause automation") : "",
+    h("button", { type: "button", class: "ghost small", onclick: refreshAutomation }, "Re-check"));
+}
+async function refreshAutomation() { await readAutomation(); drawAutomation(); }
+async function toggleAutomation() {
+  if (!autoState.itemId || !autoState.ctx) return;
+  const pausing = !autoState.paused;
+  let reason = "";
+  if (pausing) {
+    reason = prompt("Why is automation being paused? (shown to everyone in the banner)", "");
+    if (reason === null) return;
+    reason = (reason.trim() || "Paused") + ` – ${account.username}, ${new Date().toISOString().slice(0, 16).replace("T", " ")} UTC`;
+  } else if (!confirm("Resume automation? The flow will start creating draft orders from approved deals again.")) return;
+  try {
+    const locked = autoState.boolType ? pausing : (pausing ? "Yes" : "No");
+    await spWrite(autoState.ctx, autoState.itemId, { Locked: locked, Reason: pausing ? reason.slice(0, 250) : "" }, null);
+    await refreshAutomation();
+    setStatus(pausing ? "Automation paused." : "Automation resumed.", pausing ? "warn" : "ok");
+  } catch (e) { setStatus("Could not change the automation switch: " + e.message, "err"); }
+}
+
 /* ---------- prefill helpers ---------- */
 const COUNTRY_NAMES = { MALAYSIA: "MY", SINGAPORE: "SG", INDONESIA: "ID", VIETNAM: "VN", "VIET NAM": "VN", THAILAND: "TH",
   PHILIPPINES: "PH", CHINA: "CN", "HONG KONG": "HK", TAIWAN: "TW", JAPAN: "JP", KOREA: "KR", INDIA: "IN", AUSTRALIA: "AU",
@@ -1756,6 +1816,13 @@ function buildInventory() {
 const MONTHS = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
 const MONTH_NAMES = ["JANUARY","FEBRUARY","MARCH","APRIL","MAY","JUNE","JULY","AUGUST","SEPTEMBER","OCTOBER","NOVEMBER","DECEMBER"];
 const round5 = n => Math.round(n * 1e5) / 1e5;
+/* FX comment line, same wording as the manual PO screen */
+function fxCommentText(cur, price, rate, dateIso) {
+  const vals = [cur || "(currency)", String(price || "(price)"), String(rate || "(rate)"), longDate(dateIso) || "(date)"];
+  const tpl = COMMENT_TEMPLATES.find(t => t.hint === "fx");
+  let i = 0;
+  return (tpl ? tpl.text.replace(TOKEN, () => vals[i++] ?? "") : `${vals[0]} ${vals[1]} @ BNM RATE ${vals[2]} ON ${vals[3]} AT MIDDLE RATE 1700`).slice(0, 100);
+}
 const fmtNum = n => Number(Number(n).toFixed(5)).toLocaleString(undefined, { maximumFractionDigits: 5 });
 function longDate(iso)  { if (!iso) return ""; const [y, m, d] = iso.split("-").map(Number); return `${d} ${MONTH_NAMES[m - 1]} ${y}`; }
 function shortDate(iso) { if (!iso) return ""; const [y, m, d] = iso.split("-").map(Number); return `${d} ${MONTHS[m - 1]} ${y}`; }
@@ -3248,7 +3315,17 @@ function buildDealOrders() {
     const vat = h("select", {}, h("option", { value: "" }, "(choose)"), VAT_LIST.map(v => h("option", { value: v }, v)));
     const dealCur = g.products.map(p => p.currency).find(Boolean) || "";
     const lcy = (DO().localCurrency || {})[grp] || "";
-    const cur = h("input", { value: dealCur && dealCur !== lcy ? dealCur : "", maxlength: "10", placeholder: "blank = local currency" });
+    // policy: MY entity converts foreign-currency deals to MYR at the BNM rate; SG keeps the deal currency (SGD / USD)
+    const fxNeeded = grp === "MY" && !!dealCur && dealCur !== lcy;
+    const cur = h("input", { value: fxNeeded ? "" : (dealCur && dealCur !== lcy ? dealCur : ""), maxlength: "10", placeholder: fxNeeded ? lcy + " (converted)" : "blank = local currency", disabled: fxNeeded });
+    const fxRate = h("input", { type: "number", min: "0", step: "any", placeholder: "e.g. 4.0260" });
+    const fxDate = h("input", { type: "date" });
+    const fxInfo = h("div", { class: "small muted", style: "margin-top:.4rem" });
+    const fxCost = r => { const p = Number(r.price.value), x = Number(fxRate.value); return p > 0 && x > 0 ? round5(p * x) : null; };
+    const fxRefresh = () => {
+      if (!fxNeeded) return;
+      fxInfo.replaceChildren(...rows.map((r, i) => { const c = fxCost(r); return h("div", {}, `Line ${i + 1}: ${r.p.price || r.price.value || "?"} ${dealCur} × ${fxRate.value || "rate"} = ${c == null ? "?" : c} ${lcy} per unit`); }));
+    };
     const term = h("input", { value: matchPaymentTerm(g.products.map(p => p.payTerm).find(Boolean)), placeholder: "payment terms code" });
     const termText = g.products.map(p => p.payTerm).find(Boolean) || "";
     const rows = g.products.map(p => {
@@ -3258,6 +3335,8 @@ function buildDealOrders() {
       return { p, item, qty: h("input", { type: "number", min: "0", step: "any", value: p.qty || "" }), price: h("input", { type: "number", min: "0", step: "any", value: p.price }),
                loc: h("input", { value: locationFor(p.registry) || locationFor(REGISTRIES.find(r => normName(r) === normName(p.registry)) || ""), placeholder: "Location code" }) };
     });
+    if (fxNeeded) [fxRate, fxDate, ...rows.map(r => r.price)].forEach(e => e.addEventListener("input", fxRefresh));
+    fxRefresh();
     const poAttachOk = isPO ? await lineExtAvailable("poAttach") : true;
     const filesBox = h("div", { class: "muted small" }, "Looking for the deal's files in SharePoint...");
     const fileBoxes = [];
@@ -3295,6 +3374,11 @@ function buildDealOrders() {
       if (!partyBox.value) errs.push(`Choose the ${def.partyLabel.toLowerCase()}.`);
       if (!vat.value) errs.push("Choose the VAT Bus. Posting Group.");
       rows.forEach((r, i) => { if (!r.item.value) errs.push(`Line ${i + 1}: choose the part number.`); if (!(Number(r.qty.value) > 0)) errs.push(`Line ${i + 1}: quantity is needed.`); });
+      if (fxNeeded) {
+        if (!(Number(fxRate.value) > 0)) errs.push(`Enter the BNM rate (${dealCur} to ${lcy}).`);
+        if (!fxDate.value) errs.push("Enter the BNM rate date.");
+        rows.forEach((r, i) => { if (!(Number(r.price.value) > 0)) errs.push(`Line ${i + 1}: the ${dealCur} price is needed to convert.`); });
+      }
       if (errs.length) { setStatus(errs.join(" "), "err"); return; }
       if (doPost && await postingBlocked()) return;   // posting lock
       if (doPost && !confirm(`Save the draft ${isPO ? "PO" : "SO"} for deal ${g.ref} and then ${def.stepVerb} it (post) in Business Central?\n\nPosting ${def.stepVerb}s the stock and cannot be undone from this portal. Invoicing stays a separate step for Finance.`)) return;
@@ -3305,9 +3389,14 @@ function buildDealOrders() {
         const fresh = await spItems(await doList()); links = fresh;
         const dup = linkOf(g);
         if (dup) throw new Error(`Deal ${g.ref} already has ${fv(dup, DOCOL.type)} ${fv(dup, DOCOL.no)} (${fv(dup, DOCOL.status)}). Nothing was created.`);
-        const spec = { partyNo: partyBox.value, orderDate: date.value, external: g.ref, currencyCode: cur.value.trim().toUpperCase(), paymentTermCode: term.value.trim(),
-          lines: [...rows.map(r => ({ lineType: "Item", item: r.item.value, description: "", qty: r.qty.value, cost: r.price.value === "" ? "" : r.price.value, locationCode: r.loc.value.trim(), vat: vat.value })),
-                  { lineType: "Comment", description: `DEAL ${g.ref}`.slice(0, 100) }] };
+        const itemLines = rows.flatMap(r => {
+          const line = { lineType: "Item", item: r.item.value, description: "", qty: r.qty.value, cost: r.price.value === "" ? "" : r.price.value, locationCode: r.loc.value.trim(), vat: vat.value };
+          if (!fxNeeded) return [line];
+          line.cost = String(fxCost(r));   // MYR unit cost = deal price x BNM rate
+          return [line, { lineType: "Comment", description: fxCommentText(dealCur, r.price.value, fxRate.value, fxDate.value) }];
+        });
+        const spec = { partyNo: partyBox.value, orderDate: date.value, external: g.ref, currencyCode: fxNeeded ? "" : cur.value.trim().toUpperCase(), paymentTermCode: term.value.trim(),
+          lines: [...itemLines, { lineType: "Comment", description: `DEAL ${g.ref}`.slice(0, 100) }] };
         // claim the deal BEFORE touching BC: a row in BC Deal Orders (Interrupted, no order no. yet) tells the flow and other users the deal is taken
         row = await spCreate(linksCtx, { [DOCOL.ref]: g.ref, [DOCOL.source]: g.sourceLabel, [DOCOL.entity]: g.entity, [DOCOL.type]: key.toUpperCase(),
           [DOCOL.company]: companyName(), [DOCOL.status]: DO_STATUS.interrupted, [DOCOL.by]: account.username, [DOCOL.date]: new Date().toISOString(),
@@ -3365,8 +3454,10 @@ function buildDealOrders() {
       party ? "" : h("p", { class: "small" }, h("span", { class: "tag warn" }, "No BC link"), ` This counterparty is not linked to a BC ${def.partyLabel.toLowerCase()} yet. Create or link it in the Pending ${isPO ? "suppliers" : "customers"} tab, or pick one here.`),
       h("div", { class: "grid" },
         h("label", {}, def.partyLabel + " (BC)", partyBox.el), h("label", {}, "Order / document date", date),
-        h("label", {}, "VAT Bus. Posting Group", vat), h("label", {}, "Order currency", cur),
-        h("label", {}, "Payment terms" + (termText ? ` (deal: ${termText})` : ""), term)),
+        h("label", {}, "VAT Bus. Posting Group", vat), h("label", {}, fxNeeded ? `Order currency (${lcy}, converted at BNM rate)` : "Order currency", cur),
+        h("label", {}, "Payment terms" + (termText ? ` (deal: ${termText})` : ""), term),
+        fxNeeded ? h("label", {}, `BNM rate (${dealCur} to ${lcy})`, fxRate) : "", fxNeeded ? h("label", {}, "BNM rate date", fxDate) : ""),
+      fxNeeded ? h("div", {}, h("p", { class: "small", style: "margin:.5rem 0 0" }, h("span", { class: "tag warn" }, "Foreign currency"), ` MY orders are in ${lcy}. Unit cost = deal price × BNM rate, and an FX comment line is added under each item.`), fxInfo) : "",
       h("h3", { style: "margin:1rem 0 .4rem;font-size:.9rem" }, "Lines (from the approved deal – change anything that is wrong)"),
       h("div", { class: "tablewrap" }, h("table", {},
         h("thead", {}, h("tr", {}, ["Deal product", "Part no.", "Quantity", def.priceLabel, "Location"].map(x => h("th", {}, x)))),
@@ -3494,6 +3585,8 @@ async function onSignedIn() {
     buildUI();
     prefetch();
     refreshPostingLock();
+    refreshAutomation();
+    if (CONFIG.automation && CONFIG.automation.enabled) setInterval(refreshAutomation, Math.max(15, CONFIG.automation.recheckSeconds || 60) * 1000);
     if (CONFIG.postingLock && CONFIG.postingLock.enabled) setInterval(refreshPostingLock, Math.max(15, CONFIG.postingLock.recheckSeconds || 60) * 1000);
     setStatus("Signed in as " + account.username, "ok");
   } catch (e) { setStatus("Error: " + e.message, "err"); }
