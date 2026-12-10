@@ -686,18 +686,18 @@ function buildMaster(key) {
   const previewCard = h("div", { class: "card hidden preview" });
   let pending = null;   // { body, series }
   if (key === "items") {
-    /* opened from a deal line: fill the form, leave the asset ID digits for the person to type */
+    /* opened from a deal line: fill the form, the person adds any letters after the deal no. */
     itemFormApi = { fill(t, backTab) {
       backToEdit();
       const set = (i, v, sel) => { const e = fieldEls[i].querySelector(sel || "input"); if (e) { e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); } };
       catTouched = false;
       set(0, t.number); set(1, t.description); set(2, "Inventory", "select"); set(3, t.uom);
       itemReturnTab = backTab || null;
-      itemHint.replaceChildren(h("span", { class: "tag warn" }, "Type the asset ID digits"),
-        ` right after the first letter, e.g. ${t.number.replace("_", "1958_")}. Check the description, then Preview and Create.`,
+      itemHint.replaceChildren(h("span", { class: "tag warn" }, "Check the part no."),
+        ` Built from the deal no. and the first 3 letters of the company name (like 01458TYL_MYSLR_V25). Check it and the description, then Preview and Create.`,
         itemReturnTab ? [" ", h("button", { type: "button", class: "ghost small", onclick: () => showTab(itemReturnTab) }, "← Back to the deal")] : "");
       const n = fieldEls[0].querySelector("input");
-      setTimeout(() => { n.focus(); try { n.setSelectionRange(1, 1); } catch {} }, 50);
+      setTimeout(() => { n.focus(); try { n.setSelectionRange(t.base.length, t.base.length); } catch {} }, 50);
     } };
   }
 
@@ -707,7 +707,6 @@ function buildMaster(key) {
     let series = null;
     for (const f of def.fields) {
       const v = controls[f.key].get();
-      if (key === "items" && f.key === "number" && /^[A-Za-z]_/.test(v)) throw new Error("Type the asset ID digits after the first letter of the Part no., e.g. T1958_MYSLR_V26.");
       if (f.kind === "noSeries") {
         if (v.series) { series = v.series; shown.push([f.label, `Next number from ${v.series} (taken when you click Create)`]); }
         else if (v.value) { body.number = v.value; shown.push([f.label, v.value]); }
@@ -1937,20 +1936,21 @@ function vintageFrom(item) {
   const m = String(item.displayName || "").match(/\bV(\d{2})\b/) || String(item.number || "").match(/_V(\d{2})$/i);
   return m ? m[1] : "";
 }
-/* New part number from a deal line: <T|I><asset ID digits>_<MY|SG>SLR_V<yy> (e.g. T1958_MYSLR_V26), description "MALAYSIA SOLAR RECS V26 (TIGR)".
-   The deal gives the registry letter, the entity and the vintage. The asset ID digits are typed by the person (they can change between old and new stock). */
+/* A new part number is created for each deal: <deal no.>_<MY|SG>SLR_V<yy> (e.g. 01458TYL_MYSLR_V25), description "MALAYSIA SOLAR RECS V25 (IREC)".
+   The deal gives the deal no., the entity, the registry (for the description) and the vintage. Any letters that follow the deal no. are typed by the person. */
 const ITEM_REGISTRY = { irec: ["I", "IREC"], tigr: ["T", "TIGR"] };
 const ITEM_ENTITY = { MY: ["MY", "MALAYSIA"], SG: ["SG", "SINGAPORE"] };
-function itemTemplate(entity, registry, tech, vintage) {
+function itemTemplate(entity, registry, tech, vintage, ref, company) {
   const ent = ITEM_ENTITY[String(entity || "").toUpperCase()];
   const reg = ITEM_REGISTRY[normName(registry)];
   const yy = String(vintage || "").replace(/\D/g, "").slice(-2);
-  const t = normName(tech);
   if (!ent) return { ok: false, reason: "Entity is not MY or SG." };
   if (!reg) return { ok: false, reason: "Registry must be IREC or TIGR first (change it in the Trade HTML)." };
   if (!yy) return { ok: false, reason: "The deal line has no vintage year." };
-  if (!(t === "slr" || t.includes("solar"))) return { ok: false, reason: "Only Solar part numbers are set up so far." };
-  return { ok: true, number: `${reg[0]}_${ent[0]}SLR_V${yy}`, description: `${ent[1]} SOLAR RECS V${yy} (${reg[1]})`, uom: "RECS" };
+  const no = String(ref || "").split("-")[0].replace(/\s+/g, "");
+  if (!no) return { ok: false, reason: "The deal has no deal no." };
+  const base = no + String(company || "").replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase();   // deal no. + first 3 letters of the company, e.g. 01458TYL
+  return { ok: true, base, number: `${base}_${ent[0]}SLR_V${yy}`, description: `${ent[1]} SOLAR RECS V${yy} (${reg[1]})`, uom: "RECS" };
 }
 let itemFormApi = null, itemReturnTab = null;   // set by buildMaster("items"): lets another tab open the Part Number form with values filled in
 
@@ -2960,7 +2960,14 @@ function dealProduct(it) {
     payTerm: fv(it, "Payment Term"), start: fv(it, "Delivery (Start date)"), end: fv(it, "Delivery (End date)") };
 }
 /* best guess of the BC part number for a deal product; "" when it is not clear-cut (the user then picks it) */
-function guessItem(p, items) {
+function guessItem(p, items, ref) {
+  if (ref && p.vintage) {   // Stock-Out: the part no. was created with the PO, <deal no.><3 letters>_..._V<yy>
+    const base = String(ref).split("-")[0].toUpperCase();
+    const reg = REGISTRIES.find(r => normName(r) === normName(p.registry));
+    const c = items.filter(i => i.blocked !== true && String(i.number).toUpperCase().startsWith(base) && !/^\d/.test(String(i.number).slice(base.length)) &&
+      new RegExp("_V" + p.vintage + "$", "i").test(i.number) && (!reg || registryFromText(i.displayName) === reg));
+    if (c.length === 1) return c[0].number;
+  }
   const map = SETTINGS.dealItemMap || {};
   const direct = map[[p.registry, p.tech, p.vintage].join("|")] || map[[p.registry, p.vintage].join("|")];
   if (direct) return direct;
@@ -3452,7 +3459,7 @@ function buildDealOrders() {
     const termText = g.products.map(p => p.payTerm).find(Boolean) || "";
     const rows = g.products.map(p => {
       const item = searchBox({ placeholder: "Part no.", source: lookups.items, extra: r => r.baseUnitOfMeasureCode });
-      const guess = guessItem(p, items);
+      const guess = guessItem(p, items, isPO ? "" : g.ref);
       if (guess) item.set(guess);
       return { p, item, qty: h("input", { type: "number", min: "0", step: "any", value: p.qty || "" }), price: h("input", { type: "number", min: "0", step: "any", value: p.price }),
                loc: h("input", { value: locationFor(p.registry) || locationFor(REGISTRIES.find(r => normName(r) === normName(p.registry)) || ""), placeholder: "Location code" }) };
@@ -3487,11 +3494,12 @@ function buildDealOrders() {
 
     /* "not in the list yet?": open the Part Number tab with this deal line's part number and description filled in */
     function newPartNote(r) {
-      const t = itemTemplate(g.entity, r.p.registry, r.p.tech, r.p.vintage);
+      if (!isPO) return h("div", { class: "muted small", style: "margin-top:.25rem" }, "The part no. is created with the PO. Not found? Create the PO's part no. first.");
+      const t = itemTemplate(g.entity, r.p.registry, r.p.tech, r.p.vintage, g.ref, g.company);
       if (!t.ok) return h("div", { class: "muted small", style: "margin-top:.25rem" }, t.reason);
       return h("div", { class: "small", style: "margin-top:.25rem" },
         h("button", { type: "button", class: "ghost small", onclick: () => { if (itemFormApi) { itemFormApi.fill(t, "dealOrders"); showTab("items"); } } }, "Create new part no."),
-        h("span", { class: "muted" }, ` ${t.number.replace("_", "####_")}`));
+        h("span", { class: "muted" }, ` ${t.number}`));
     }
     const postOk = DO_POST_COLS.every(d => linksCtx && linksCtx.col[d]);
     const needApproval = DO().requireReleased !== false;
