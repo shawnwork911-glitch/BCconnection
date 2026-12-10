@@ -682,8 +682,24 @@ function buildMaster(key) {
   }
   const btn = h("button", { type: "submit" }, "Preview");
   const form = h("form", { class: "grid" }, fieldEls, btn);
+  const itemHint = h("div", { class: "small", style: "margin-bottom:.5rem" });
   const previewCard = h("div", { class: "card hidden preview" });
   let pending = null;   // { body, series }
+  if (key === "items") {
+    /* opened from a deal line: fill the form, leave the asset ID digits for the person to type */
+    itemFormApi = { fill(t, backTab) {
+      backToEdit();
+      const set = (i, v, sel) => { const e = fieldEls[i].querySelector(sel || "input"); if (e) { e.value = v; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); } };
+      catTouched = false;
+      set(0, t.number); set(1, t.description); set(2, "Inventory", "select"); set(3, t.uom);
+      itemReturnTab = backTab || null;
+      itemHint.replaceChildren(h("span", { class: "tag warn" }, "Type the asset ID digits"),
+        ` right after the first letter, e.g. ${t.number.replace("_", "1958_")}. Check the description, then Preview and Create.`,
+        itemReturnTab ? [" ", h("button", { type: "button", class: "ghost small", onclick: () => showTab(itemReturnTab) }, "← Back to the deal")] : "");
+      const n = fieldEls[0].querySelector("input");
+      setTimeout(() => { n.focus(); try { n.setSelectionRange(1, 1); } catch {} }, 50);
+    } };
+  }
 
   /* read + check the form; nothing is sent to BC here */
   async function collect() {
@@ -691,6 +707,7 @@ function buildMaster(key) {
     let series = null;
     for (const f of def.fields) {
       const v = controls[f.key].get();
+      if (key === "items" && f.key === "number" && /^[A-Za-z]_/.test(v)) throw new Error("Type the asset ID digits after the first letter of the Part no., e.g. T1958_MYSLR_V26.");
       if (f.kind === "noSeries") {
         if (v.series) { series = v.series; shown.push([f.label, `Next number from ${v.series} (taken when you click Create)`]); }
         else if (v.value) { body.number = v.value; shown.push([f.label, v.value]); }
@@ -829,7 +846,7 @@ function buildMaster(key) {
 
   return h("div", {},
     h("div", { class: "card" }, h("h2", {}, "Create " + def.singular),
-      def.noteAuto ? h("p", { class: "muted small", style: "margin-top:-.4rem" }, def.noteAuto) : "", form),
+      def.noteAuto ? h("p", { class: "muted small", style: "margin-top:-.4rem" }, def.noteAuto) : "", key === "items" ? itemHint : "", form),
     previewCard,
     h("div", { class: "card" }, h("h2", {}, "Latest 10 " + def.title + " (newest on top)"),
       h("div", { class: "row-actions" }, h("button", { type: "button", class: "ghost", onclick: refresh }, "Refresh")),
@@ -1920,6 +1937,23 @@ function vintageFrom(item) {
   const m = String(item.displayName || "").match(/\bV(\d{2})\b/) || String(item.number || "").match(/_V(\d{2})$/i);
   return m ? m[1] : "";
 }
+/* New part number from a deal line: <T|I><asset ID digits>_<MY|SG>SLR_V<yy> (e.g. T1958_MYSLR_V26), description "MALAYSIA SOLAR RECS V26 (TIGR)".
+   The deal gives the registry letter, the entity and the vintage. The asset ID digits are typed by the person (they can change between old and new stock). */
+const ITEM_REGISTRY = { irec: ["I", "IREC"], tigr: ["T", "TIGR"] };
+const ITEM_ENTITY = { MY: ["MY", "MALAYSIA"], SG: ["SG", "SINGAPORE"] };
+function itemTemplate(entity, registry, tech, vintage) {
+  const ent = ITEM_ENTITY[String(entity || "").toUpperCase()];
+  const reg = ITEM_REGISTRY[normName(registry)];
+  const yy = String(vintage || "").replace(/\D/g, "").slice(-2);
+  const t = normName(tech);
+  if (!ent) return { ok: false, reason: "Entity is not MY or SG." };
+  if (!reg) return { ok: false, reason: "Registry must be IREC or TIGR first (change it in the Trade HTML)." };
+  if (!yy) return { ok: false, reason: "The deal line has no vintage year." };
+  if (!(t === "slr" || t.includes("solar"))) return { ok: false, reason: "Only Solar part numbers are set up so far." };
+  return { ok: true, number: `${reg[0]}_${ent[0]}SLR_V${yy}`, description: `${ent[1]} SOLAR RECS V${yy} (${reg[1]})`, uom: "RECS" };
+}
+let itemFormApi = null, itemReturnTab = null;   // set by buildMaster("items"): lets another tab open the Part Number form with values filled in
+
 /* SO: ID -> part numbers. Uses the last 5 (or 4) digits of the ID and, if given, the 2-digit year. */
 function matchItemsById(id, yy, items) {
   const m = String(id || "").match(/(\d+)\D*$/);
@@ -3451,6 +3485,14 @@ function buildDealOrders() {
       }), isPO && !poAttachOk ? h("div", { class: "muted small", style: "margin-top:.3rem" }, h("span", { class: "tag warn" }, "Saxon Portal API v1.6 not found"), " BC cannot take attachments on purchase orders without it. The file names will be written as comment lines on the PO instead.") : "");
     }).catch(e => filesBox.replaceChildren("Could not read the files from SharePoint: " + e.message));
 
+    /* "not in the list yet?": open the Part Number tab with this deal line's part number and description filled in */
+    function newPartNote(r) {
+      const t = itemTemplate(g.entity, r.p.registry, r.p.tech, r.p.vintage);
+      if (!t.ok) return h("div", { class: "muted small", style: "margin-top:.25rem" }, t.reason);
+      return h("div", { class: "small", style: "margin-top:.25rem" },
+        h("button", { type: "button", class: "ghost small", onclick: () => { if (itemFormApi) { itemFormApi.fill(t, "dealOrders"); showTab("items"); } } }, "Create new part no."),
+        h("span", { class: "muted" }, ` ${t.number.replace("_", "####_")}`));
+    }
     const postOk = DO_POST_COLS.every(d => linksCtx && linksCtx.col[d]);
     const needApproval = DO().requireReleased !== false;
     const createBtn = h("button", { type: "button" }, `Save draft ${isPO ? "Purchase Order" : "Sales Order"}`);
@@ -3552,7 +3594,7 @@ function buildDealOrders() {
         h("thead", {}, h("tr", {}, ["Deal product", "Part no.", "Quantity", def.priceLabel, "Location"].map(x => h("th", {}, x)))),
         h("tbody", {}, rows.map(r => h("tr", {},
           h("td", { class: "wrap small" }, [r.p.registry, r.p.tech, r.p.vintage ? "V" + r.p.vintage : "", r.p.start ? `${r.p.start}${r.p.end ? " – " + r.p.end : ""}` : ""].filter(Boolean).join(" · ")),
-          h("td", {}, r.item.el), h("td", {}, r.qty), h("td", {}, r.price), h("td", {}, r.loc)))))),
+          h("td", {}, r.item.el, newPartNote(r)), h("td", {}, r.qty), h("td", {}, r.price), h("td", {}, r.loc)))))),
       h("h3", { style: "margin:1rem 0 .4rem;font-size:.9rem" }, "Deal files to attach to the order"),
       filesBox,
       h("div", { style: "margin-top:.6rem" }, addLocalBtn, h("span", { class: "muted small" }, " Up to 10 MB each: PDF, Word, Excel, CSV, PNG, JPG, ZIP. Saved in the deal's SharePoint folder and attached to the order."), localPicker, localList),
