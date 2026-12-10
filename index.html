@@ -145,7 +145,7 @@ const CONFIG = {
 
   // Portal is "draft only": no posting buttons, no Approvals tab.
   // Set to true to bring them back (the code is still below).
-  features: { posting: false, approvals: false },
+  features: { posting: false, approvals: true },
 
   // Saxon Portal API extension (sets VAT Bus. Posting Group on PO lines).
   // Leave publisher blank to switch it off.
@@ -154,7 +154,8 @@ const CONFIG = {
                             vendors: "vendorExts", vendorBanks: "vendorBankAccounts",   // vendor pages: v1.4
                             items: "itemExts",   // MyInvois Classification Code on items: needs a new itemExts page in the Saxon Portal API
                             poHeader: "purchaseOrderExts", soHeader: "salesOrderExts",   // Order Date + Document Date: v1.5
-                            poAttach: "orderAttachments" } },   // files on purchase orders (Deal orders tab): v1.6
+                            poAttach: "orderAttachments",
+                            poApproval: "poApprovals", soApproval: "soApprovals" } },   // send an order for approval: v1.12   // files on purchase orders (Deal orders tab): v1.6
 
   // Pending suppliers / customers tabs: read the SharePoint lists Trade Confirmation writes at approval.
   // Needs the delegated Graph permission Sites.ReadWrite.All on this app registration.
@@ -187,7 +188,7 @@ const CONFIG = {
 
   // Approvals need their own custom API page (only used if features.approvals = true).
   approvalApi: {
-    publisher: "", group: "portal", version: "v1.0", entity: "approvalEntries",
+    publisher: "saxon", group: "portal", version: "v1.0", entity: "approvalEntries",   // Saxon Portal API v1.12 (page "SR Approval Entry API")
     approveAction: "approve", rejectAction: "reject"
   },
   // Posting lock: one global switch kept in a SharePoint list on the Operations site.
@@ -2782,22 +2783,24 @@ function buildOrder(key) {
     await assertPostingOpen();   // posting lock
     say && say(`${order.number}: reading the lines...`);
     const o = await co(`/${def.endpoint}(${order.id})?$expand=${def.linesEndpoint}`);
-    if ((CONFIG.dealOrders || {}).requireReleased !== false) {
-      const st = String(o.status || "").toLowerCase();
-      if (st === "draft") throw new Error(`${order.number} has not been sent for approval in Business Central yet. Send it for approval in BC, then post here once it is approved.`);
-      if (st === "in review") throw new Error(`${order.number} is waiting for approval in Business Central. Post here once it is approved.`);
-    }
+    const st0 = String(o.status || "").toLowerCase();   // BC decides: if its approval workflow still holds the order, the post is refused and we explain it
     const lines = (o[def.linesEndpoint] || []).filter(l => l.lineType === "Item" && num(l.quantity) > 0);
     if (!lines.length) throw new Error(`${order.number} has no quantity to ${def.stepVerb}.`);
     const todo = lines.filter(l => num(l.quantity) > num(l[def.doneQtyKey]));
     if (!todo.length) return { nothing: true };
-    for (let i = 0; i < todo.length; i++) {
-      say && say(`${order.number}: preparing line ${i + 1} of ${todo.length} to ${def.stepVerb}...`);
-      await patchLine(order, todo[i], { [def.stepQtyKey]: num(todo[i].quantity) - num(todo[i][def.doneQtyKey]) });
-      await patchLine(order, todo[i], { invoiceQuantity: 0 });
+    try {
+      for (let i = 0; i < todo.length; i++) {
+        say && say(`${order.number}: preparing line ${i + 1} of ${todo.length} to ${def.stepVerb}...`);
+        await patchLine(order, todo[i], { [def.stepQtyKey]: num(todo[i].quantity) - num(todo[i][def.doneQtyKey]) });
+        await patchLine(order, todo[i], { invoiceQuantity: 0 });
+      }
+      say && say(`${order.number}: posting (${def.stepVerb})...`);
+      await co(`/${def.endpoint}(${order.id})/Microsoft.NAV.${def.postAction}`, { method: "POST", headers: { "If-Match": "*" }, body: "{}" });
+    } catch (e) {
+      const waiting = st0 === "draft" ? "has not been sent for approval in Business Central yet" : st0 === "in review" ? "is waiting for approval in Business Central" : "";
+      if (waiting && (CONFIG.dealOrders || {}).requireReleased !== false) throw new Error(`${order.number} ${waiting}, so BC will not let it be ${def.stepPast} yet (BC says: ${e.message}). Once BC has approved it, press Post in the Created orders list.`);
+      throw e;
     }
-    say && say(`${order.number}: posting (${def.stepVerb})...`);
-    await co(`/${def.endpoint}(${order.id})/Microsoft.NAV.${def.postAction}`, { method: "POST", headers: { "If-Match": "*" }, body: "{}" });
     return { posted: todo.length };
   }
   orderPosters[key] = postReceiveShip;
@@ -3287,6 +3290,7 @@ function buildDealOrders() {
           h("td", { class: "wrap small" }, fv(l, DOCOL.flag) ? h("span", { class: "tag warn" }, "Deal " + fv(l, DOCOL.flag).toLowerCase() + " – posting blocked") : "", fv(l, DOCOL.stage) ? h("div", { class: "muted small" }, fv(l, DOCOL.stage)) : "", fv(l, DOCOL.postedDate) ? h("span", { class: "tag ok" }, `Posted ${fv(l, DOCOL.postedDate).slice(0, 10)} by ${fv(l, DOCOL.postedBy)}`) : h("span", { class: "tag" }, "Draft")),
           h("td", { class: "wrap" }, financeCell(l)),
           h("td", {}, isClosed(l) ? h("span", { class: "tag ok", title: "Finance has handled this order. It can only be viewed here." }, "Closed – view only") : h("span", { class: "row-actions", style: "margin:0;flex-wrap:wrap" },
+            fv(l, DOCOL.postedDate) ? "" : h("button", { type: "button", class: "small ghost", disabled: busy, title: "Sends the draft for approval in BC. BC's workflow picks the approver.", onclick: () => sendApproval(l) }, "Send for approval"),
             fv(l, DOCOL.postedDate) ? "" : h("button", { type: "button", class: "small", disabled: busy || !postColsOk || postingLock.locked || !!fv(l, DOCOL.flag), title: postingLock.locked ? lockMessage() : postColsOk ? "" : "Add the Posted By / Posted Date columns first", onclick: () => postRow(l) }, `Post (${ORDERS[type.toLowerCase()].stepVerb})`),
             h("button", { type: "button", class: "small", disabled: busy || !colsOk, onclick: () => { pickFor = l; picker.click(); } }, "Upload files"),
             h("button", { type: "button", class: "small ghost", disabled: busy || !colsOk, onclick: () => syncFiles(l) }, waiting.length ? "Retry files" : "Sync files"),
@@ -3374,6 +3378,23 @@ function buildDealOrders() {
       await spWrite(linksCtx, l.id, { [DOCOL.files]: inBc.join("; ").slice(0, 250), [DOCOL.pending]: pending.join("; ").slice(0, 250), [DOCOL.links]: mergeFileLinks(fv(l, DOCOL.links), files) }, null);
       setStatus(`${no}: ${inBc.length} file(s) on the BC draft.` + (r.failed.length ? " Problems: " + r.failed.slice(0, 3).join("; ") : ""), r.failed.length ? "warn" : "ok");
     } catch (e) { setStatus("Could not sync files: " + e.message, "err"); }
+    finally { busy = false; refresh(); }
+  }
+
+  /* Send the draft for approval in BC (the same as BC's "Send Approval Request"). BC decides whether a workflow applies. Needs Saxon Portal API v1.12. */
+  async function sendApproval(l) {
+    if (!(await stillOpen(l))) return;
+    const type = fv(l, DOCOL.type).toLowerCase(), no = fv(l, DOCOL.no), kind = type === "po" ? "poApproval" : "soApproval";
+    if (!confirm(`Send ${no} for approval in Business Central?\n\nThe approver is chosen by BC's approval workflow. Nothing is posted.`)) return;
+    busy = true; draw();
+    try {
+      if (!(await lineExtAvailable(kind))) throw new Error("Saxon Portal API v1.12 is not published in BC yet. Send the order for approval in BC itself.");
+      setStatus(`${no}: checking the order in BC...`);
+      const order = await openDraft(l);
+      await bcFetch(`${extBase(kind)}(${order.id})/Microsoft.NAV.sendForApproval`, { method: "POST", headers: { "If-Match": "*" }, body: "{}" });
+      const st = await bcFetch(`${extBase(kind)}(${order.id})?$select=status`).then(r => r.status, () => "");
+      setStatus(`${no} sent for approval in BC${st ? " (status: " + st + ")" : ""}. Once BC has approved it, press Post here.`, "ok");
+    } catch (e) { setStatus(`Could not send ${no} for approval: ${e.message}`, "err"); }
     finally { busy = false; refresh(); }
   }
 
@@ -3502,13 +3523,15 @@ function buildDealOrders() {
         h("span", { class: "muted" }, ` ${t.number}`));
     }
     const postOk = DO_POST_COLS.every(d => linksCtx && linksCtx.col[d]);
-    const needApproval = DO().requireReleased !== false;
+    const previewBox = h("div", {});
+    const previewBtn = h("button", { type: "button", class: "ghost", onclick: () => previewOrder() }, "Preview");
     const createBtn = h("button", { type: "button" }, `Save draft ${isPO ? "Purchase Order" : "Sales Order"}`);
-    const createPostBtn = lockGate(h("button", { type: "button", class: "ghost" }, `Save and post (${def.stepVerb})`), !postOk || needApproval, needApproval ? "Orders need approval in BC before posting: save the draft, get it approved, then press Post in the list." : postOk ? "" : `Add the columns ${DO_POST_COLS.join(" and ")} to the ${DO().listName} list first`);
+    const createPostBtn = lockGate(h("button", { type: "button", class: "ghost" }, `Save and post (${def.stepVerb})`), !postOk, postOk ? `Saves the draft and tries to ${def.stepVerb} it. If BC's approval still holds the order, the draft stays saved and you press Post in the list once BC has approved it.` : `Add the columns ${DO_POST_COLS.join(" and ")} to the ${DO().listName} list first`);
     createBtn.addEventListener("click", () => create(false));
     createPostBtn.addEventListener("click", () => create(true));
 
-    async function create(doPost) {
+    /* the same checks and the same order spec for "Preview" and for saving, so the preview shows exactly what would be sent to BC */
+    function buildSpec() {
       const errs = [];
       if (!partyBox.value) errs.push(`Choose the ${def.partyLabel.toLowerCase()}.`);
       if (!vat.value) errs.push("Choose the VAT Bus. Posting Group.");
@@ -3518,24 +3541,57 @@ function buildDealOrders() {
         if (!fxDate.value) errs.push("Enter the BNM rate date.");
         rows.forEach((r, i) => { if (!(Number(r.price.value) > 0)) errs.push(`Line ${i + 1}: the ${dealCur} price is needed to convert.`); });
       }
+      const itemLines = rows.flatMap(r => {
+        const line = { lineType: "Item", item: r.item.value, description: "", qty: r.qty.value, cost: r.price.value === "" ? "" : r.price.value, locationCode: r.loc.value.trim(), vat: vat.value };
+        if (!fxNeeded) return [line];
+        line.cost = String(fxCost(r));   // MYR unit cost = deal price x BNM rate
+        return [line, { lineType: "Comment", description: fxCommentText(dealCur, r.price.value, fxRate.value, fxDate.value) }];
+      });
+      const spec = { partyNo: partyBox.value, orderDate: date.value, external: g.ref, currencyCode: fxNeeded ? "" : cur.value.trim().toUpperCase(), paymentTermCode: term.value.trim(),
+        lines: [...itemLines, { lineType: "Comment", description: `DEAL ${g.ref}`.slice(0, 100) }] };
+      return { errs, spec };
+    }
+
+    /* Preview: shows what Save would send to BC, writes nothing (no claim, no order, no files) */
+    function previewOrder() {
+      const { errs, spec } = buildSpec();
+      const ok = errs.length === 0;
+      const kv = (k, v) => h("tr", {}, h("th", { style: "width:11rem;text-align:left" }, k), h("td", { class: "wrap" }, v || h("span", { class: "muted" }, "(blank)")));
+      const lineRows = spec.lines.map((l, i) => l.lineType === "Item"
+        ? h("tr", {}, h("td", {}, "Item"), h("td", {}, l.item || h("span", { class: "tag warn" }, "missing")), h("td", { class: "num" }, l.qty || ""), h("td", { class: "num" }, l.cost === "" || l.cost === "null" ? "" : l.cost), h("td", {}, l.locationCode), h("td", {}, l.vat))
+        : h("tr", { class: "muted" }, h("td", {}, "Comment"), h("td", { colspan: "5", class: "wrap small" }, l.description)));
+      const total = spec.lines.filter(l => l.lineType === "Item").reduce((t, l) => t + (Number(l.qty) || 0) * (Number(l.cost) || 0), 0);
+      const sel = fileBoxes.filter(x => x.cb.checked).map(x => x.f.name).concat(localFiles.map(f => f.name));
+      const close = h("button", { type: "button", class: "ghost small", onclick: () => previewBox.replaceChildren() }, "Close preview");
+      previewBox.replaceChildren(h("div", { class: "card", style: "margin:.75rem 0 0;border:1px dashed var(--line)" },
+        h("div", { class: "card-head" }, h("h3", { style: "margin:0;font-size:.95rem" }, `Preview – draft ${isPO ? "Purchase Order" : "Sales Order"} for deal ${g.ref}`), close),
+        h("p", { class: "muted small", style: "margin:.2rem 0 .5rem" }, "Nothing has been created. This is what Save draft would send to Business Central."),
+        ok ? h("p", { class: "small" }, h("span", { class: "tag ok" }, "Ready"), " All checks pass.") : h("div", { class: "small" }, h("span", { class: "tag warn" }, "Not ready"), ...errs.map(e => h("div", {}, "• " + e))),
+        h("table", {}, h("tbody", {},
+          kv(def.partyLabel, (partyBox.el.querySelector("input") || {}).value || spec.partyNo), kv("Company (BC)", companyName()),
+          kv("Order / document date", spec.orderDate), kv("External document no.", spec.external),
+          kv("Currency", fxNeeded ? `${lcy} (converted from ${dealCur} at BNM ${fxRate.value || "?"} on ${fxDate.value || "?"})` : (spec.currencyCode || (lcy ? lcy + " (local)" : ""))),
+          kv("Payment terms", spec.paymentTermCode), kv("VAT Bus. Posting Group", vat.value))),
+        h("div", { class: "tablewrap", style: "margin-top:.5rem" }, h("table", {},
+          h("thead", {}, h("tr", {}, ["Type", "Part no. / text", "Quantity", def.priceLabel + (fxNeeded ? " (" + lcy + ")" : ""), "Location", "VAT"].map(x => h("th", {}, x)))),
+          h("tbody", {}, lineRows))),
+        h("p", { class: "small", style: "margin:.4rem 0 0" }, h("b", {}, "Total: "), fmtNum(round5(total)), fxNeeded ? " " + lcy : (spec.currencyCode ? " " + spec.currencyCode : "")),
+        h("p", { class: "small", style: "margin:.4rem 0 0" }, h("b", {}, "Files to attach: "), sel.length ? sel.join(", ") : "none")));
+      previewBox.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+
+    async function create(doPost) {
+      const { errs, spec } = buildSpec();
       if (errs.length) { setStatus(errs.join(" "), "err"); return; }
       if (doPost && await postingBlocked()) return;   // posting lock
       if (doPost && !confirm(`Save the draft ${isPO ? "PO" : "SO"} for deal ${g.ref} and then ${def.stepVerb} it (post) in Business Central?\n\nPosting ${def.stepVerb}s the stock and cannot be undone from this portal. Invoicing stays a separate step for Finance.`)) return;
-      busy = true; createBtn.disabled = createPostBtn.disabled = true;
+      busy = true; createBtn.disabled = createPostBtn.disabled = previewBtn.disabled = true;
       let row = null, order = null;
       try {
         setStatus("Checking that this deal has no order yet...");
         const fresh = await spItems(await doList()); links = fresh;
         const dup = linkOf(g);
         if (dup) throw new Error(`Deal ${g.ref} already has ${fv(dup, DOCOL.type)} ${fv(dup, DOCOL.no)} (${fv(dup, DOCOL.status)}). Nothing was created.`);
-        const itemLines = rows.flatMap(r => {
-          const line = { lineType: "Item", item: r.item.value, description: "", qty: r.qty.value, cost: r.price.value === "" ? "" : r.price.value, locationCode: r.loc.value.trim(), vat: vat.value };
-          if (!fxNeeded) return [line];
-          line.cost = String(fxCost(r));   // MYR unit cost = deal price x BNM rate
-          return [line, { lineType: "Comment", description: fxCommentText(dealCur, r.price.value, fxRate.value, fxDate.value) }];
-        });
-        const spec = { partyNo: partyBox.value, orderDate: date.value, external: g.ref, currencyCode: fxNeeded ? "" : cur.value.trim().toUpperCase(), paymentTermCode: term.value.trim(),
-          lines: [...itemLines, { lineType: "Comment", description: `DEAL ${g.ref}`.slice(0, 100) }] };
         // claim the deal BEFORE touching BC: a row in BC Deal Orders (Interrupted, no order no. yet) tells the flow and other users the deal is taken
         row = await spCreate(linksCtx, { [DOCOL.ref]: g.ref, [DOCOL.source]: g.sourceLabel, [DOCOL.entity]: g.entity, [DOCOL.type]: key.toUpperCase(),
           [DOCOL.company]: companyName(), [DOCOL.status]: DO_STATUS.interrupted, [DOCOL.by]: account.username, [DOCOL.date]: new Date().toISOString(),
@@ -3583,7 +3639,7 @@ function buildDealOrders() {
         const ord = e.order || order;
         if (row && !ord) { try { await spDelete(linksCtx, row.id); } catch {} }   // nothing exists in BC: release the claim
         setStatus("Error: " + e.message + (ord ? ` (Draft ${ord.number} was created with ${e.done || 0} line(s); open it in Business Central to finish or delete it. The deal stays marked "Interrupted" until you delete its row in the ${DO().listName} list.)` : ""), "err");
-      } finally { busy = false; createBtn.disabled = false; createPostBtn.disabled = false; applyLock(); refresh(); }
+      } finally { busy = false; createBtn.disabled = false; createPostBtn.disabled = false; previewBtn.disabled = false; applyLock(); refresh(); }
     }
 
     return h("div", { class: "card" },
@@ -3607,7 +3663,8 @@ function buildDealOrders() {
       filesBox,
       h("div", { style: "margin-top:.6rem" }, addLocalBtn, h("span", { class: "muted small" }, " Up to 10 MB each: PDF, Word, Excel, CSV, PNG, JPG, ZIP. Saved in the deal's SharePoint folder and attached to the order."), localPicker, localList),
       h("div", { class: "row-actions", style: "border-top:1px solid var(--line);padding-top:.75rem" },
-        createBtn, createPostBtn, h("span", { class: "muted small" }, `Save draft: nothing is ${def.stepPast} or posted. Save and post: ${def.stepVerb}s it in BC (no invoice – that is Finance's step).`)));
+        previewBtn, createBtn, createPostBtn, h("span", { class: "muted small" }, `Preview: nothing is saved. Save draft: nothing is ${def.stepPast} or posted. Save and post: saves, then ${def.stepVerb}s it in BC if BC's approval allows it (no invoice – that is Finance's step).`)),
+      previewBox);
   }
 
   return h("div", {},
@@ -3639,13 +3696,13 @@ function buildApprovals() {
     refreshers.approvals = () => {};
     return h("div", {}, h("div", { class: "card" },
       h("h2", {}, "Approvals need one-time setup"),
-      h("p", {}, "Approving from this portal requires a custom API page (AL extension) for approval entries."),
+      h("p", {}, "Approving from this portal needs Saxon Portal API v1.12 (page SR Approval Entry API) published in BC."),
       h("p", { class: "muted" }, "Once installed, set ", h("code", {}, "CONFIG.approvalApi.publisher"), " at the top of this file.")));
   }
   function draw() {
     const k = kindSel.value;
     renderTable(listBox,
-      [["documentType","Document"],["documentNumber","No."],["senderId","Requested by"],["amount","Amount"],["dueDate","Due"],["status","Status"]],
+      [["documentType","Document"],["documentNumber","No."],["partyName","Counterparty"],["senderId","Requested by"],["amount","Amount"],["dueDate","Due"],["status","Status"]],
       rows.filter(r => !k || r.documentType === k),
       [{ label: "Action", render: r => h("span", { class: "row-actions", style: "margin:0" },
           h("button", { type: "button", class: "small", onclick: ev => act(r, a.approveAction, "approve", ev.target) }, "Approve"),
@@ -3659,7 +3716,7 @@ function buildApprovals() {
       await bcFetch(`${approvalBase()}(${r.id})/Microsoft.NAV.${action}`, { method: "POST", headers: { "If-Match": "*" }, body: "{}" });
       setStatus(`${r.documentType} ${r.documentNumber}: ${verb} done.`, "ok");
       refresh();
-      ["po","so"].forEach(k => refreshers[k] && refreshers[k]());
+      ["dealOrders","po","so"].forEach(k => refreshers[k] && refreshers[k]());
     } catch (e) { setStatus(`Could not ${verb}: ${e.message}`, "err"); button.disabled = false; }
   }
   async function refresh() {
@@ -3667,11 +3724,11 @@ function buildApprovals() {
       listBox.replaceChildren(h("p", { class: "muted" }, "Loading..."));
       const data = await bcFetch(`${approvalBase()}?$filter=status eq 'Open'&$top=200`);
       rows = data.value; draw();
-    } catch (e) { listBox.replaceChildren(h("p", { class: "muted" }, "Could not load approvals: " + e.message)); }
+    } catch (e) { listBox.replaceChildren(h("p", { class: "muted" }, "Could not load approvals: " + e.message + " (Saxon Portal API v1.12 must be published in BC. Until then, approve in BC itself.)")); }
   }
   refreshers.approvals = refresh;
   return h("div", {},
-    h("div", { class: "card" }, h("h2", {}, "Pending approvals"),
+    h("div", { class: "card" }, h("h2", {}, "Pending approvals"), h("p", { class: "muted small", style: "margin:-.4rem 0 .5rem" }, "Purchase and sales order requests waiting for you. BC only lets the designated approver approve or reject. After approval, Ops posts from the Deal orders tab."),
       h("div", { class: "grid" }, h("label", {}, "Show", kindSel), h("button", { type: "button", class: "ghost", onclick: refresh }, "Refresh"))),
     h("div", { class: "card" }, listBox));
 }
